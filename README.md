@@ -1,0 +1,142 @@
+# X GROWTH OS
+
+**Understand the Conversation. Own the Attention.**
+
+A private AI-powered X Growth Intelligence Command Center. One button — **INITIATE GROWTH INTELLIGENCE** — runs a 10-stage autonomous cycle: connectivity check → trend discovery → competitor analysis → audience intelligence → account analysis → opportunity detection → content strategy → draft generation → quality assurance → final intelligence report. Publishing is **always manual**.
+
+> **Demo mode:** Until an X API / backend data source is configured, the app runs on clearly-labeled demo adapters. Every number derived from demo data is marked `DEMO DATA` in the UI. Nothing is fabricated as live X analytics.
+
+---
+
+## Quick start (frontend)
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # production build -> dist/
+npm test           # engine unit tests (scoring, generation, transforms)
+```
+
+## Repository structure
+
+```
+x-growth-os/
+├─ src/
+│  ├─ App.tsx               # shell: sidebar/bottom-nav, pipeline overlay, landing gate
+│  ├─ main.tsx              # entry + PWA service-worker registration
+│  ├─ store.ts              # Zustand store (localStorage-persisted), autonomous pipeline runner
+│  ├─ types.ts              # Trend / Competitor / Draft / Run / scoring types
+│  ├─ lib/engine.ts         # transparent scoring, deterministic content generation, draft transforms
+│  ├─ data/demo.ts          # labeled demo trends/competitors + pipeline stage definitions
+│  ├─ components/
+│  │  ├─ Landing.tsx        # cinematic canvas-particle hero (GSAP-free, lightweight)
+│  │  └─ ui.tsx             # badges, counters, meters, SVG charts
+│  └─ pages/
+│     ├─ Pages.tsx          # Overview, Trend Radar, Competitors, Content Intelligence, Draft Studio
+│     └─ Pages2.tsx         # Analytics, Growth Strategy, History, Integrations, Settings
+├─ public/                  # PWA manifest, service worker, icons (192/512 PNG + SVG)
+├─ engine/                  # RUST automation engine (Overview workflow) — see RUST_ENGINE.md
+│  ├─ Cargo.toml
+│  └─ src/                  # types, scoring, content, pipeline, demo data, HTTP/SSE server, CLI
+├─ backend/                 # LEGACY Python backend (superseded by engine/; kept for reference)
+│  ├─ main.py               # FastAPI modular monolith (SQLite, token auth, rate limit)
+│  ├─ requirements.txt
+│  └─ .env.example          # secret template — copy to .env locally, never commit
+├─ .github/workflows/
+│  ├─ pages.yml             # GitHub Pages deployment
+│  ├─ android.yml           # Debug APK / signed release APK
+│  └─ research-cycle.yml    # MODE B automated research snapshots
+├─ capacitor.config.ts      # Android app config (appId os.xgrowth.app)
+└─ test/engine.test.mjs     # node:test suite against the real engine
+```
+
+## Modules
+
+| Module | What it does |
+|---|---|
+| Overview | Cycle status, animated counters, activity feed, alerts, next actions |
+| Trend Radar | Search/filter/classify trends; transparent 0–100 opportunity scores with full breakdown; source attribution |
+| Competitor Intelligence | Add by @handle/URL; themes, formats, gaps, differentiation openings; comparison matrix |
+| Content Intelligence | Voice configuration (tone, formality, audience, pillars…) → generates ≥5 concepts |
+| Draft Studio | Editor with live 280-char counter (URLs count as 23); shorten/expand/hook/tone/thread/copy/approve/archive — all functional |
+| Analytics | Demo series charts + pillar performance; API-only metrics shown as UNAVAILABLE, never invented |
+| Growth Strategy | Evidence-based recommendations with reasoning + generated 7-day plan |
+| Research History | Every run persisted with stage timings/statuses; delete/clear |
+| Integrations | X API + backend status, connection test, MODE A/B guidance |
+| Settings | Scoring weights (live), reduced motion, backup/restore, CSV/JSON export, demo reset |
+
+## Deployment — GitHub Pages (no custom domain)
+
+1. Push this repo to GitHub (`main` branch).
+2. Repo **Settings → Pages → Source: GitHub Actions**.
+3. The `pages.yml` workflow builds and deploys automatically.
+4. Your app is live at `https://<user>.github.io/<repo>/`.
+
+The build uses a relative base (`./`) and in-page navigation, so it works at any sub-path without server rewrites. A service worker provides an offline app shell after first load.
+
+**Install as PWA:** open the deployed URL in Chrome (Android/desktop) → "Install app". The manifest, icons, and offline shell are included.
+
+## Rust automation engine (MODE A — local personal mode)
+
+The Overview **INITIATE GROWTH INTELLIGENCE** workflow now runs in Rust (`engine/`, see **RUST_ENGINE.md**):
+
+```bash
+cd engine
+cargo run --release -- serve --port 8000     # HTTP/SSE server (default http://localhost:8000)
+# or one-shot CLI (MODE B / CI snapshots):
+cargo run --release -- run --fast --output ../data/latest-research.json
+```
+
+Then in the app: **Integrations → Backend URL** (default `http://localhost:8000`) → **Test Connection**. When the engine answers `/health` with `{"engine":"rust"}`, the Overview button streams the 10-stage cycle from Rust (stage events + drafts + final run). When it is unreachable (e.g. static GitHub Pages hosting), the app automatically falls back to the built-in browser pipeline — toggle in **Settings → "Run Overview automation in the Rust engine…"**.
+
+Endpoints: `GET /health`, `GET /trends`, `GET /competitors`, `GET /runs`, `GET /drafts`, `POST /runs/initiate` (SSE), `POST /runs/cancel`, `POST /engine/run|score|generate|transform`. Optional auth: set `XGROWTH_API_TOKEN` in the engine environment and send it as the `X-Growth-OS-Token` header. Exposed beyond your machine? Use HTTPS and always set the token.
+
+> The former FastAPI backend in `backend/` is **legacy** (superseded by the Rust engine) and kept only for reference.
+
+## X API integration
+
+1. Create a developer app at <https://developer.x.com> (respect your plan's rate limits/quotas).
+2. Provide `X_BEARER_TOKEN=...` (and OAuth tokens for user-context endpoints) as environment variables to the Rust engine process — never in frontend code.
+3. Implement the live adapter inside the Rust engine (`engine/src/`) against your plan's endpoints (caching, incremental sync via cursors, 429 backoff, "never fabricate" rules). The frontend needs **no rebuild or code change** — it already speaks the engine's JSON/SSE contract.
+
+**Security rule:** GitHub Pages is static hosting — it cannot run the Rust engine binary or hold secrets. Never embed X API keys or GitHub tokens in frontend code.
+
+## MODE B — GitHub automation
+
+**Actions → Research Cycle → Run workflow.** Optionally add the `X_BEARER_TOKEN` repository secret; the workflow builds the Rust engine and runs its pipeline CLI (`run --fast`) inside the runner and commits a JSON snapshot to `data/latest-research.json` (also uploaded as an artifact).
+
+## Android APK (Capacitor)
+
+**Actions → Build Android APK → Run workflow.**
+- Debug build (default) → downloadable `x-growth-os-debug-apk` artifact — install directly on your phone for testing.
+- Release build: first create an upload keystore, base64-encode it, and add four repo secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Then run with the *release* input checked. Signing files are never committed.
+
+Local alternative: `npm run build && npx cap add android && npx cap sync android`, then open in Android Studio.
+
+## Data & privacy
+
+- Browser data persists in `localStorage` (trends, competitors, drafts, runs, settings); Rust-engine mode persists completed runs in the engine store (optional `XGROWTH_RUNS_FILE` JSONL).
+- Exports (JSON backup, CSV drafts) contain **no credentials**.
+- No automatic publishing, replies, follows, likes, or engagement manipulation. Competitor analysis uses public information only.
+
+## Testing
+
+- `npm test` — 6 engine tests (scoring bounds, saturation penalty, URL char counting, ≥5 drafts ≤280 chars, all draft transforms, length enforcement). ✔ passing
+- `npm run build` — full TypeScript + Vite production build. ✔ passing
+- Rust engine: `cargo test` (19 tests: scoring, generation, transforms, pipeline lifecycle, JSON parity) ✔ passing · CLI `run --fast` verified · HTTP `/health`, `/engine/run`, `/engine/transform`, SSE `/runs/initiate` verified locally ✔
+- Not yet verified in CI: GitHub Pages deploy, Android APK build (workflows included; run them from your fork).
+
+## Known limitations
+
+- Demo adapters until X API/backend sources are configured; chart series in Analytics are demo-labeled.
+- Content generation is a deterministic template engine (no paid AI dependency). A BYOK LLM provider can slot into `src/lib/engine.ts` behind the same interface.
+- Draft "posting window" is a labeled heuristic until real account analytics are synced.
+- Competitor profiles added manually start with placeholder analysis until a live sync characterizes them.
+
+## Roadmap
+
+1. Implement `XApiAdapter` (search, trends where the plan allows, user context metrics) + RSS source adapters.
+2. Optional BYOK LLM generation provider (OpenAI/Anthropic-compatible) with deterministic fallback.
+3. Scheduled research (GitHub Actions cron + optional local scheduler), incremental sync with cursors.
+4. Posting-time analysis and best-post rankings from real synced data; weekly/monthly report emails (local only).
+5. Signed release APK distribution and Play Console listing (optional).

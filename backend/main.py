@@ -1,0 +1,243 @@
+"""
+X GROWTH OS — Backend (LEGACY — superseded by the Rust automation engine in /engine; kept for reference. The Overview workflow now runs in Rust: cd engine && cargo run --release -- serve)
+
+Modular monolith: FastAPI + Pydantic + SQLite (stdlib sqlite3, no ORM needed).
+Responsibilities:
+  - Serve intelligence data (demo adapter today, X API adapter when configured)
+  - Persist research runs, drafts, competitors, settings
+  - Hold secrets server-side via environment variables ONLY (never in frontend)
+
+Run:
+    cd backend && pip install -r requirements.txt && uvicorn main:app --reload --port 8000
+Secrets: copy .env.example -> .env and fill locally. .env is gitignored.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+try:  # optional .env loading without requiring python-dotenv
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).with_name(".env"))
+except Exception:
+    pass
+
+APP_VERSION = "1.0.0"
+DB_PATH = Path(os.environ.get("XGROWTH_DB", Path(__file__).with_name("x_growth_os.db")))
+DATA_SOURCE = os.environ.get("DATA_SOURCE", "demo")  # demo | x_api
+API_TOKEN = os.environ.get("XGROWTH_API_TOKEN", "")  # required only when backend is remotely exposed
+RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "120"))
+
+app = FastAPI(title="X GROWTH OS", version=APP_VERSION)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type", "X-Growth-OS-Token"],
+)
+
+# ---------------- storage ----------------
+
+def db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db() -> None:
+    with closing(db()) as c, c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT);
+            CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT);
+            CREATE TABLE IF NOT EXISTS competitors (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT);
+            CREATE TABLE IF NOT EXISTS settings (id TEXT PRIMARY KEY, payload TEXT);
+            CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+            """
+        )
+
+init_db()
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+def put(table: str, _id: str, payload: Any) -> None:
+    with closing(db()) as c, c:
+        c.execute(f"INSERT OR REPLACE INTO {table} (id, created_at, payload) VALUES (?, ?, ?)",
+                  (_id, now_iso(), json.dumps(payload)))
+
+def get_all(table: str) -> list[Any]:
+    with closing(db()) as c:
+        rows = c.execute(f"SELECT payload FROM {table} ORDER BY created_at DESC").fetchall()
+    return [json.loads(r["payload"]) for r in rows]
+
+def delete_row(table: str, _id: str) -> bool:
+    with closing(db()) as c, c:
+        n = c.execute(f"DELETE FROM {table} WHERE id = ?", (_id,)).rowcount
+    return n > 0
+
+# ---------------- security: optional token + simple rate limit ----------------
+
+_rate: dict[str, list[float]] = {}
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    if request.url.path in ("/health", "/"):
+        return await call_next(request)
+    ip = request.client.host if request.client else "unknown"
+    hits = [t for t in _rate.get(ip, []) if time.time() - t < 60]
+    if len(hits) >= RATE_LIMIT_PER_MIN:
+        return JSONResponseLike(429, {"detail": "Rate limit exceeded. Slow down and retry."})
+    hits.append(time.time())
+    _rate[ip] = hits
+    return await call_next(request)
+
+class JSONResponseLike:
+    """Tiny helper to avoid importing starlette specifics everywhere."""
+    def __init__(self, status: int, body: dict):
+        from fastapi.responses import JSONResponse
+        self._r = JSONResponse(status_code=status, content=body)
+    async def __call__(self, scope, receive, send):  # pragma: no cover
+        await self._r(scope, receive, send)
+
+def require_token(x_growth_os_token: str | None = Header(default=None)) -> None:
+    """If XGROWTH_API_TOKEN is set, every non-health request must present it.
+
+    Local personal mode (no token configured) works without friction;
+    any remotely exposed deployment MUST set the token and use HTTPS.
+    """
+    if API_TOKEN and x_growth_os_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+
+# ---------------- models ----------------
+
+class RunIn(BaseModel):
+    status: str = "COMPLETED"
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    summary: str = ""
+    provenance: str = "DEMO DATA"
+
+class DraftIn(BaseModel):
+    text: str
+    format: str = "Short Post"
+    status: str = "draft"
+    score: dict[str, Any] = Field(default_factory=dict)
+    trendTopic: str | None = None
+    sourceUrl: str | None = None
+
+class CompetitorIn(BaseModel):
+    handle: str
+    name: str | None = None
+    url: str | None = None
+    niche: str = "General"
+
+# ---------------- data-source adapters ----------------
+
+class DemoAdapter:
+    """Clearly-labeled demo data. Replaced by XApiAdapter when DATA_SOURCE=x_api."""
+    name = "demo"
+    def trends(self) -> list[dict[str, Any]]:
+        return [{"topic": "Demo adapter active — configure X API for live trends",
+                 "provenance": "DEMO DATA", "source": "backend-demo-adapter"}]
+    def account_metrics(self) -> dict[str, Any]:
+        return {"available": False, "reason": "X API not configured (DATA_SOURCE=demo)"}
+
+class XApiAdapter:
+    """Skeleton for the real X API integration.
+
+    IMPLEMENTATION NOTES (deliberately not faked):
+    - Auth: OAuth 2.0 user context for account endpoints; app-only bearer for
+      public search where the plan allows. Tokens come from env vars only.
+    - Respect plan rate limits: cache aggressively, incremental sync by
+      since_id / pagination cursors, honor 429 reset headers with backoff.
+    - Never return fabricated analytics: missing fields stay null and the
+      frontend renders them as UNAVAILABLE.
+    """
+    name = "x_api"
+    def __init__(self) -> None:
+        self.bearer = os.environ.get("X_BEARER_TOKEN", "")
+    def trends(self) -> list[dict[str, Any]]:
+        if not self.bearer:
+            raise HTTPException(503, "X_BEARER_TOKEN not configured on the backend.")
+        raise HTTPException(501, "XApiAdapter.trends: implement against your plan's endpoints (see README).")
+    def account_metrics(self) -> dict[str, Any]:
+        raise HTTPException(501, "XApiAdapter.account_metrics: implement with authorized user context (see README).")
+
+def adapter():
+    return XApiAdapter() if DATA_SOURCE == "x_api" else DemoAdapter()
+
+# ---------------- routes ----------------
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    return {"app": "X GROWTH OS", "version": APP_VERSION, "data_source": DATA_SOURCE,
+            "auth_required": bool(API_TOKEN), "docs": "/docs"}
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"status": "ok", "version": APP_VERSION, "data_source": DATA_SOURCE,
+            "x_api_configured": bool(os.environ.get("X_BEARER_TOKEN")), "time": now_iso()}
+
+@app.get("/trends", dependencies=[Depends(require_token)])
+def trends() -> dict[str, Any]:
+    return {"source": adapter().name, "provenance": "DEMO DATA" if DATA_SOURCE == "demo" else "VERIFIED DATA",
+            "items": adapter().trends()}
+
+@app.get("/account/metrics", dependencies=[Depends(require_token)])
+def account_metrics() -> dict[str, Any]:
+    return adapter().account_metrics()
+
+@app.post("/runs", dependencies=[Depends(require_token)])
+def create_run(body: RunIn) -> dict[str, Any]:
+    run = {"id": f"run-{uuid.uuid4().hex[:8]}", "created_at": now_iso(), **body.model_dump()}
+    put("runs", run["id"], run)
+    return run
+
+@app.get("/runs", dependencies=[Depends(require_token)])
+def list_runs() -> list[Any]:
+    return get_all("runs")
+
+@app.delete("/runs/{run_id}", dependencies=[Depends(require_token)])
+def delete_run(run_id: str) -> dict[str, Any]:
+    if not delete_row("runs", run_id):
+        raise HTTPException(404, "Run not found.")
+    return {"deleted": run_id}
+
+@app.post("/drafts", dependencies=[Depends(require_token)])
+def create_draft(body: DraftIn) -> dict[str, Any]:
+    d = {"id": f"draft-{uuid.uuid4().hex[:8]}", "created_at": now_iso(), **body.model_dump()}
+    put("drafts", d["id"], d)
+    return d
+
+@app.get("/drafts", dependencies=[Depends(require_token)])
+def list_drafts() -> list[Any]:
+    return get_all("drafts")
+
+@app.post("/competitors", dependencies=[Depends(require_token)])
+def create_competitor(body: CompetitorIn) -> dict[str, Any]:
+    handle = body.handle if body.handle.startswith("@") else "@" + body.handle.lstrip("@")
+    c = {"id": f"comp-{uuid.uuid4().hex[:8]}", "handle": handle,
+         "name": body.name or handle, "url": body.url or f"https://x.com/{handle[1:]}",
+         "niche": body.niche, "created_at": now_iso(), "provenance": "ESTIMATED ANALYSIS"}
+    put("competitors", c["id"], c)
+    return c
+
+@app.get("/competitors", dependencies=[Depends(require_token)])
+def list_competitors() -> list[Any]:
+    return get_all("competitors")
+
+@app.get("/export", dependencies=[Depends(require_token)])
+def export_all() -> dict[str, Any]:
+    """Full backup. Contains NO credentials by construction."""
+    return {"exported_at": now_iso(), "version": APP_VERSION,
+            "runs": get_all("runs"), "drafts": get_all("drafts"), "competitors": get_all("competitors")}

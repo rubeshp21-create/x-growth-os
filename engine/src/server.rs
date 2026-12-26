@@ -1,0 +1,411 @@
+//! HTTP server for the Rust engine — stdlib `TcpListener`, one thread per
+//! connection. Deliberately framework-free (no tokio/axum): tiny binary,
+//! fast build, smooth on the modest hardware the product targets.
+//!
+//! Routes (JSON shapes match the former FastAPI backend where applicable):
+//!   GET  /health            -> engine info (`{"engine":"rust", ...}`)
+//!   GET  /trends            -> { source, provenance, items }
+//!   GET  /competitors       -> demo competitor profiles
+//!   GET  /account/metrics   -> unavailable-in-demo payload (never fabricated)
+//!   GET  /runs /drafts      -> in-memory store of completed cycles
+//!   POST /runs/initiate     -> SSE stream of PipelineEvents (the Overview workflow)
+//!   POST /runs/cancel       -> cancel the in-flight run
+//!   POST /engine/run        -> synchronous pipeline run, returns PipelineOutput
+//!   POST /engine/score      -> { trend, weights?, brandKeywords? } -> ScoreBreakdown
+//!   POST /engine/generate   -> { trends?, voice?, weights?, count?, runId? } -> { drafts }
+//!   POST /engine/transform  -> { op, text, tone? } -> { text } | { count }
+//!
+//! Auth: if `XGROWTH_API_TOKEN` is set, every route except `/health` requires
+//! header `X-Growth-OS-Token: <value>`. Local personal mode needs no token;
+//! anything remotely exposed must set one and use HTTPS in front.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::content::{change_tone, char_count, enforce_length, expand_draft, generate_drafts, improve_hook, shorten_draft, to_thread};
+use crate::demo::{demo_competitors, demo_trends};
+use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
+use crate::scoring::score_trend;
+use crate::types::{Draft, PipelineInput, ResearchRun, Weights};
+use crate::util::now_iso;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug)]
+pub struct EngineState {
+    running: Arc<AtomicBool>,
+    cancel: CancelToken,
+    runs: Mutex<Vec<ResearchRun>>,
+    drafts: Mutex<Vec<Draft>>,
+    token: Option<String>,
+    cors_origin: String,
+}
+
+impl EngineState {
+    pub fn new(token: Option<String>, cors_origin: String) -> Self {
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            cancel: CancelToken::new(),
+            runs: Mutex::new(Vec::new()),
+            drafts: Mutex::new(Vec::new()),
+            token,
+            cors_origin,
+        }
+    }
+}
+
+pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) -> std::io::Result<()> {
+    let listener = TcpListener::bind((host, port))?;
+    let state = Arc::new(EngineState::new(token, cors_origin));
+    eprintln!(
+        "X GROWTH OS Rust engine listening on http://{host}:{port} (engine=rust, version={VERSION})"
+    );
+    for stream in listener.incoming() {
+        match stream {
+            Ok(s) => {
+                let st = Arc::clone(&state);
+                thread::spawn(move || {
+                    let _ = handle_connection(s, &st);
+                });
+            }
+            Err(e) => eprintln!("accept error: {e}"),
+        }
+    }
+    Ok(())
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    fn body_json(&self) -> Value {
+        if self.body.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&self.body).unwrap_or_else(|_| json!({}))
+        }
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<Request> {
+    stream.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
+    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
+            break pos;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 1_000_000 {
+                    return None; // header flood guard
+                }
+            }
+            Err(_) => return None,
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.lines();
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let raw_path = parts.next().unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or("/").to_string();
+
+    let mut headers = Vec::new();
+    let mut content_length: usize = 0;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let v = v.trim().to_string();
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.parse().unwrap_or(0);
+            }
+            headers.push((k.trim().to_string(), v));
+        }
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+    body.truncate(content_length);
+    Some(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w == needle)
+}
+
+fn cors_headers(state: &EngineState) -> String {
+    format!(
+        "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Growth-OS-Token\r\n",
+        state.cors_origin
+    )
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    state: &EngineState,
+    code: u16,
+    reason: &str,
+    content_type: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+        body.len(),
+        cors_headers(state)
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body.as_bytes())?;
+    stream.flush()
+}
+
+fn json_response(stream: &mut TcpStream, state: &EngineState, code: u16, reason: &str, value: &Value) -> std::io::Result<()> {
+    write_response(stream, state, code, reason, "application/json", &value.to_string())
+}
+
+fn authorized(req: &Request, state: &EngineState) -> bool {
+    match &state.token {
+        None => true,
+        Some(t) => req.header("x-growth-os-token") == Some(t.as_str()),
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io::Result<()> {
+    let req = match read_request(&mut stream) {
+        Some(r) => r,
+        None => return Ok(()),
+    };
+    let method = req.method.as_str();
+    let path = req.path.as_str();
+
+    if method == "OPTIONS" {
+        let head = format!(
+            "HTTP/1.1 204 No Content\r\n{}Connection: close\r\n\r\n",
+            cors_headers(state)
+        );
+        stream.write_all(head.as_bytes())?;
+        return stream.flush();
+    }
+
+    if !(method == "GET" && path == "/health") && !authorized(&req, state) {
+        return json_response(&mut stream, state, 401, "Unauthorized", &json!({
+            "detail": "Missing or invalid X-Growth-OS-Token header."
+        }));
+    }
+
+    match (method, path) {
+        ("GET", "/health") => json_response(&mut stream, state, 200, "OK", &json!({
+            "status": "ok",
+            "engine": "rust",
+            "version": VERSION,
+            "data_source": "demo",
+            "x_api_configured": false,
+            "time": now_iso(),
+        })),
+        ("GET", "/") => json_response(&mut stream, state, 200, "OK", &json!({
+            "app": "X GROWTH OS (Rust engine)",
+            "engine": "rust",
+            "version": VERSION,
+            "routes": ["/health", "/trends", "/competitors", "/runs", "/drafts",
+                        "POST /runs/initiate (SSE)", "POST /runs/cancel",
+                        "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform"],
+        })),
+        ("GET", "/trends") => json_response(&mut stream, state, 200, "OK", &json!({
+            "source": "rust-demo-adapter",
+            "provenance": "DEMO DATA",
+            "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
+        })),
+        ("GET", "/competitors") => json_response(&mut stream, state, 200, "OK", &json!({
+            "source": "rust-demo-adapter",
+            "provenance": "DEMO DATA",
+            "items": serde_json::to_value(demo_competitors()).unwrap_or(Value::Null),
+        })),
+        ("GET", "/account/metrics") => json_response(&mut stream, state, 200, "OK", &json!({
+            "available": false,
+            "reason": "X API not configured (DATA_SOURCE=demo). Metrics are never fabricated.",
+        })),
+        ("GET", "/runs") => {
+            let runs = state.runs.lock().unwrap();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*runs).unwrap_or(Value::Null))
+        }
+        ("GET", "/drafts") => {
+            let drafts = state.drafts.lock().unwrap();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*drafts).unwrap_or(Value::Null))
+        }
+        ("POST", "/runs/cancel") => {
+            state.cancel.cancel();
+            json_response(&mut stream, state, 200, "OK", &json!({"cancelled": true}))
+        }
+        ("POST", "/runs/initiate") => handle_sse_run(&mut stream, state, &req),
+        ("POST", "/engine/run") => handle_sync_run(&mut stream, state, &req),
+        ("POST", "/engine/score") => handle_score(&mut stream, state, &req),
+        ("POST", "/engine/generate") => handle_generate(&mut stream, state, &req),
+        ("POST", "/engine/transform") => handle_transform(&mut stream, state, &req),
+        _ => json_response(&mut stream, state, 404, "Not Found", &json!({"detail": "Route not found."})),
+    }
+}
+
+fn parse_input(req: &Request) -> PipelineInput {
+    serde_json::from_value(req.body_json()).unwrap_or_default()
+}
+
+fn store_output(state: &EngineState, run: &ResearchRun, drafts: &[Draft]) {
+    if let Ok(mut runs) = state.runs.lock() {
+        runs.insert(0, run.clone());
+    }
+    if let Ok(mut store) = state.drafts.lock() {
+        let mut all: Vec<Draft> = drafts.to_vec();
+        all.extend(store.drain(..));
+        *store = all;
+    }
+    // Optional durable append (JSONL), enabled with XGROWTH_RUNS_FILE.
+    if let Ok(path) = std::env::var("XGROWTH_RUNS_FILE") {
+        if let Ok(mut v) = serde_json::to_value(run) {
+            v["drafts"] = serde_json::to_value(drafts).unwrap_or(Value::Null);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(f, "{v}");
+            }
+        }
+    }
+}
+
+fn handle_sync_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let _guard = match RunGuard::try_acquire(&state.running) {
+        Some(g) => g,
+        None => {
+            return json_response(stream, state, 409, "Conflict", &json!({
+                "detail": "A pipeline run is already in progress (duplicate-run protection)."
+            }))
+        }
+    };
+    let input = parse_input(req);
+    let out = run_pipeline(&input, &state.cancel, &mut |_| {});
+    store_output(state, &out.run, &out.drafts);
+    json_response(stream, state, 200, "OK", &serde_json::to_value(&out).unwrap_or(Value::Null))
+}
+
+fn write_chunk(stream: &mut TcpStream, data: &[u8]) -> bool {
+    let head = format!("{:x}\r\n", data.len());
+    stream.write_all(head.as_bytes()).is_ok()
+        && stream.write_all(data).is_ok()
+        && stream.write_all(b"\r\n").is_ok()
+        && stream.flush().is_ok()
+}
+
+fn handle_sse_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let _guard = match RunGuard::try_acquire(&state.running) {
+        Some(g) => g,
+        None => {
+            return json_response(stream, state, 409, "Conflict", &json!({
+                "detail": "A pipeline run is already in progress (duplicate-run protection)."
+            }))
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n{}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        cors_headers(state)
+    );
+    if stream.write_all(head.as_bytes()).is_err() {
+        return Ok(());
+    }
+    let input = parse_input(req);
+    let mut send_ok = true;
+    // The event closure streams each pipeline event to the socket as it
+    // happens; if the client disconnects, we cancel the run cooperatively.
+    let out = run_pipeline(&input, &state.cancel, &mut |event| {
+        if !send_ok {
+            state.cancel.cancel();
+            return;
+        }
+        let payload: Value = match &event {
+            PipelineEvent::StageStarted(s) => json!({"type": "stage", "phase": "started", "stage": s}),
+            PipelineEvent::StageFinished(s) => json!({"type": "stage", "phase": "finished", "stage": s}),
+            PipelineEvent::DraftsGenerated(d) => json!({"type": "drafts", "drafts": d}),
+            PipelineEvent::Completed(o) => json!({"type": "complete", "output": &**o}),
+        };
+        let line = format!("data: {}\n\n", payload);
+        send_ok = write_chunk(stream, line.as_bytes());
+    });
+    store_output(state, &out.run, &out.drafts);
+    let _ = write_chunk(stream, b"0\r\n\r\n");
+    stream.flush()
+}
+
+fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let body = req.body_json();
+    let trend: crate::types::Trend = match serde_json::from_value(body["trend"].clone()) {
+        Ok(t) => t,
+        Err(e) => {
+            return json_response(stream, state, 400, "Bad Request", &json!({"detail": format!("Invalid trend: {e}")}))
+        }
+    };
+    let weights: Weights = serde_json::from_value(body["weights"].clone()).unwrap_or_default();
+    let brand: Vec<String> = serde_json::from_value(body["brandKeywords"].clone()).unwrap_or_default();
+    let refs: Vec<&str> = brand.iter().map(|s| s.as_str()).collect();
+    let score = score_trend(&trend, &weights, &refs);
+    json_response(stream, state, 200, "OK", &serde_json::to_value(score).unwrap_or(Value::Null))
+}
+
+fn handle_generate(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let body = req.body_json();
+    let trends: Vec<crate::types::Trend> =
+        serde_json::from_value(body["trends"].clone()).unwrap_or_else(|_| demo_trends());
+    let voice: crate::types::VoiceConfig =
+        serde_json::from_value(body["voice"].clone()).unwrap_or_default();
+    let weights: Weights = serde_json::from_value(body["weights"].clone()).unwrap_or_default();
+    let count = body["count"].as_u64().unwrap_or(8) as usize;
+    let run_id = body["runId"].as_str();
+    let drafts = generate_drafts(&trends, &voice, &weights, count, run_id);
+    json_response(stream, state, 200, "OK", &json!({"drafts": drafts}))
+}
+
+fn handle_transform(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let body = req.body_json();
+    let op = body["op"].as_str().unwrap_or("");
+    let text = body["text"].as_str().unwrap_or("");
+    let result: Value = match op {
+        "shorten" => json!({"text": shorten_draft(text)}),
+        "expand" => json!({"text": expand_draft(text)}),
+        "improveHook" => json!({"text": improve_hook(text)}),
+        "changeTone" => json!({"text": change_tone(text, body["tone"].as_str().unwrap_or(""))}),
+        "toThread" => json!({"text": to_thread(text)}),
+        "charCount" => json!({"count": char_count(text)}),
+        "enforceLength" => json!({"text": enforce_length(text, body["length"].as_str().unwrap_or("Standard"))}),
+        _ => {
+            return json_response(stream, state, 400, "Bad Request", &json!({
+                "detail": format!("Unknown op '{op}'. Use shorten|expand|improveHook|changeTone|toThread|charCount|enforceLength.")
+            }))
+        }
+    };
+    json_response(stream, state, 200, "OK", &result)
+}

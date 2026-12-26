@@ -1,0 +1,164 @@
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  BarChart3, BrainCircuit, ClipboardList, Crosshair, Home, LayoutDashboard, Plug2, Radar,
+  Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square,
+} from "lucide-react";
+import { useStore } from "./store";
+import Landing from "./components/Landing";
+import { Competitors, Content, DraftStudio, Overview, Radar as RadarPage } from "./pages/Pages";
+import { Analytics, History, Integrations, Settings, Strategy } from "./pages/Pages2";
+
+const NAV = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "radar", label: "Trend Radar", icon: Radar },
+  { id: "competitors", label: "Competitor Intelligence", icon: Users },
+  { id: "content", label: "Content Intelligence", icon: BrainCircuit },
+  { id: "drafts", label: "Draft Studio", icon: Rocket },
+  { id: "analytics", label: "Analytics", icon: BarChart3 },
+  { id: "strategy", label: "Growth Strategy", icon: Target },
+  { id: "history", label: "Research History", icon: ClipboardList },
+  { id: "integrations", label: "Integrations", icon: Plug2 },
+  { id: "settings", label: "Settings", icon: SettingsIcon },
+];
+
+function PipelineOverlay() {
+  const { running, activeStages, cancelRun, setView, setEntered } = useStore();
+  const done = activeStages.filter((s) => s.status === "COMPLETED" || s.status === "PARTIALLY COMPLETED").length;
+  if (!running) return null;
+  return (
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+      <motion.div initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="panel w-full max-w-2xl max-h-[88vh] overflow-auto p-5 border-cyan-400/30 shadow-glow">
+        <div className="flex justify-between items-start gap-3">
+          <div>
+            <div className="text-[10px] font-mono tracking-[0.35em] text-cyan-300">AUTONOMOUS INTELLIGENCE CYCLE</div>
+            <div className="font-display text-lg mt-1">INITIATE GROWTH INTELLIGENCE</div>
+          </div>
+          <button onClick={cancelRun} className="btn-ghost px-3 py-2 text-[10px] flex items-center gap-1.5 text-rose-300"><Square size={11} /> CANCEL</button>
+        </div>
+        <div className="h-1.5 bg-[#141c30] mt-4 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-all duration-500" style={{ width: `${(done / 10) * 100}%` }} /></div>
+        <div className="text-[11px] font-mono text-slate-400 mt-1.5">{done}/10 stages complete · duplicate runs are blocked while a cycle is active</div>
+        <div className="mt-4 space-y-2">
+          {activeStages.map((s) => (
+            <div key={s.id} className={`border rounded-sm px-3 py-2.5 ${s.status === "RUNNING" ? "border-cyan-400/60 bg-cyan-400/5" : s.status === "COMPLETED" ? "border-emerald-400/30" : s.status === "PARTIALLY COMPLETED" ? "border-amber-400/40" : s.status === "FAILED" ? "border-rose-400/50" : "border-[#1c2740] opacity-60"}`}>
+              <div className="flex justify-between items-center gap-2">
+                <span className="text-xs font-mono tracking-widest"><span className="text-slate-500">{String(s.id).padStart(2, "0")}</span> {s.name.toUpperCase()}</span>
+                <span className={`text-[9px] font-mono tracking-widest ${s.status === "RUNNING" ? "text-cyan-300 blink" : s.status === "COMPLETED" ? "text-emerald-300" : s.status === "PARTIALLY COMPLETED" ? "text-amber-300" : "text-slate-500"}`}>{s.status}</span>
+              </div>
+              {s.detail && <div className="text-[11px] text-slate-400 mt-1">{s.detail}</div>}
+              {s.status === "RUNNING" && <div className="h-1 bg-[#141c30] mt-2 rounded-full overflow-hidden"><div className="h-full w-1/2 bg-cyan-400 pulse-glow" /></div>}
+            </div>
+          ))}
+        </div>
+        <p className="text-[11px] text-slate-500 mt-4">If one source fails, the cycle continues with available sources. Results persist to Research History automatically.</p>
+        <button onClick={() => { setView("drafts"); setEntered(true); }} className="btn-ghost px-4 py-2.5 text-[11px] mt-2">VIEW DRAFT STUDIO AFTER COMPLETION</button>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+export default function App() {
+  const { entered, setEntered, view, setView, running, initiate, settings, drafts } = useStore();
+  const [collapsed, setCollapsed] = useState(false);
+  const [showPipeline, setShowPipeline] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("reduce-motion", !!settings.reduceMotion);
+  }, [settings.reduceMotion]);
+
+  useEffect(() => {
+    if (running) setShowPipeline(true);
+    else { const t = setTimeout(() => setShowPipeline(false), 1400); return () => clearTimeout(t); }
+  }, [running]);
+
+  const startCycle = () => { setEntered(true); void initiate(); };
+
+  if (!entered) return <Landing onEnter={() => setEntered(true)} />;
+
+  const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
+    : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics
+    : view === "strategy" ? Strategy : view === "history" ? History : view === "integrations" ? Integrations : Settings;
+
+  return (
+    <div className="min-h-screen bg-obsidian grid-bg">
+      {/* Sidebar (desktop) */}
+      <aside className={`hidden lg:flex flex-col fixed inset-y-0 left-0 z-40 border-r border-line bg-[#070a13]/95 backdrop-blur transition-all ${collapsed ? "w-[68px]" : "w-64"}`}>
+        <div className="flex items-center gap-3 px-4 h-16 border-b border-line">
+          <div className="w-9 h-9 shrink-0 border border-cyan-400/50 flex items-center justify-center font-display font-black text-cyan-300 shadow-glow">X</div>
+          {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm">X GROWTH OS</div><div className="text-[9px] font-mono tracking-[0.25em] text-slate-500">INTELLIGENCE COMMAND</div></div>}
+          <button onClick={() => setCollapsed(!collapsed)} className="ml-auto text-slate-500 hover:text-white" aria-label="Toggle sidebar">{collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}</button>
+        </div>
+        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+          {NAV.map((n) => {
+            const Icon = n.icon;
+            const active = view === n.id;
+            return (
+              <button key={n.id} onClick={() => setView(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 text-left text-[13px] rounded-sm border ${active ? "border-cyan-400/50 bg-cyan-400/10 text-white shadow-glow" : "border-transparent text-slate-400 hover:text-white hover:bg-white/5"}`}>
+                <Icon size={17} className={active ? "text-cyan-300" : ""} />
+                {!collapsed && <span className="flex-1">{n.label}</span>}
+                {!collapsed && n.id === "drafts" && drafts.length > 0 && <span className="text-[10px] font-mono bg-cyan-400/20 text-cyan-200 px-1.5 py-0.5 rounded-sm">{drafts.filter((d) => d.status === "draft").length}</span>}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="p-3 border-t border-line">
+          <button disabled={running} onClick={startCycle} className="btn-primary w-full px-3 py-3 text-[10px] flex items-center justify-center gap-2">
+            <Crosshair size={14} /> {collapsed ? "RUN" : running ? "CYCLE RUNNING…" : "INITIATE INTELLIGENCE"}
+          </button>
+          {!collapsed && <div className="text-[9px] font-mono text-slate-600 text-center mt-2 tracking-widest">RUST ENGINE · PUBLISHING ALWAYS MANUAL</div>}
+        </div>
+      </aside>
+
+      {/* Main */}
+      <div className={`lg:pl-64 ${collapsed ? "lg:!pl-[68px]" : ""} transition-all`}>
+        <header className="sticky top-0 z-30 h-16 border-b border-line bg-[#060913]/90 backdrop-blur flex items-center gap-3 px-4 md:px-6">
+          <div className="lg:hidden flex items-center gap-2">
+            <div className="w-8 h-8 border border-cyan-400/50 flex items-center justify-center font-display font-black text-cyan-300 text-sm">X</div>
+            <span className="font-display tracking-[0.2em] text-xs">X GROWTH OS</span>
+          </div>
+          <div className="hidden lg:block text-[10px] font-mono tracking-[0.3em] text-slate-500">
+            {NAV.find((n) => n.id === view)?.label.toUpperCase()} <span className="text-slate-700 mx-2">/</span> <span className="text-emerald-300">●</span> RUST ENGINE · DEMO ADAPTERS
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <button onClick={() => setShowPipeline(true)} disabled={!running} className="btn-ghost px-3 py-2 text-[10px] hidden sm:flex items-center gap-1.5"><Swords size={12} /> PIPELINE</button>
+            <button disabled={running} onClick={startCycle} className="btn-primary px-4 py-2.5 text-[10px] flex items-center gap-2"><Rocket size={13} /> {running ? "RUNNING…" : "INITIATE GROWTH INTELLIGENCE"}</button>
+          </div>
+        </header>
+
+        <main className="p-4 md:p-6 pb-28 lg:pb-10 max-w-[1400px] mx-auto">
+          <AnimatePresence mode="wait">
+            <motion.div key={view} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
+              <Page />
+            </motion.div>
+          </AnimatePresence>
+          <footer className="mt-10 text-center text-[10px] font-mono tracking-[0.25em] text-slate-600">
+            X GROWTH OS · UNDERSTAND THE CONVERSATION. OWN THE ATTENTION. · NO AUTOMATED PUBLISHING
+          </footer>
+        </main>
+      </div>
+
+      {/* Mobile bottom nav */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-line bg-[#060913]/97 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+        <div className="grid grid-cols-5">
+          {[NAV[0], NAV[1], NAV[3], NAV[4], NAV[8]].map((n) => {
+            const Icon = n.icon; const active = view === n.id;
+            return <button key={n.id} onClick={() => setView(n.id)} className={`flex flex-col items-center gap-0.5 py-2.5 text-[9px] font-mono tracking-wider ${active ? "text-cyan-300" : "text-slate-500"}`}><Icon size={18} /><span>{n.label.split(" ")[0].toUpperCase()}</span></button>;
+          })}
+        </div>
+        <div className="flex justify-around border-t border-line/60 py-1.5">
+          {NAV.slice(5).filter((n) => !["overview", "radar", "content", "drafts", "integrations"].includes(n.id)).map((n) => {
+            const Icon = n.icon; const active = view === n.id;
+            return <button key={n.id} onClick={() => setView(n.id)} className={`flex items-center gap-1 px-2 py-1 text-[9px] font-mono ${active ? "text-cyan-300" : "text-slate-500"}`}><Icon size={13} />{n.label.split(" ")[0].toUpperCase()}</button>;
+          })}
+          <button onClick={startCycle} disabled={running} className="text-[9px] font-mono text-cyan-300 flex items-center gap-1 px-2"><Home size={13} />{running ? "RUNNING" : "RUN CYCLE"}</button>
+        </div>
+      </nav>
+
+      {(running && showPipeline) && <PipelineOverlay />}
+      {running && !showPipeline && (
+        <button onClick={() => setShowPipeline(true)} className="fixed bottom-32 lg:bottom-6 right-4 z-[60] btn-primary w-12 h-12 rounded-full flex items-center justify-center pulse-glow" aria-label="Show pipeline"><Crosshair size={18} /></button>
+      )}
+      <div className="hidden"><X /></div>
+    </div>
+  );
+}

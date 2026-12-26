@@ -1,0 +1,42 @@
+name: Research Cycle (MODE B — GitHub Automation, Rust engine)
+
+# Manually triggered background research, executed by the Rust automation
+# engine (engine/). Optionally supply X API credentials as repository
+# secrets (X_BEARER_TOKEN etc.) — they are used only inside the runner
+# environment and never embedded in the deployed frontend.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust pipeline (demo adapters unless X secrets are configured)
+        env:
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+        run: |
+          cargo run --release --manifest-path engine/Cargo.toml -- run --fast \
+            --output data/latest-research.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("data/latest-research.json"))
+          assert d["engine"] == "rust", d.get("engine")
+          assert len(d["run"]["stages"]) == 10
+          print("snapshot:", d["run"]["id"], d["run"]["status"], "drafts:", len(d["drafts"]))
+          PY
+      - name: Commit research snapshot
+        run: |
+          git config user.name "x-growth-os-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/latest-research.json || true
+          git diff --cached --quiet || git commit -m "research: automated snapshot (Rust engine) [skip ci]"
+          git push || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: research-snapshot
+          path: data/latest-research.json
