@@ -1,0 +1,23 @@
+[package]
+name = "x-growth-os-engine"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "X GROWTH OS — Rust automation engine: the 10-stage autonomous growth-intelligence pipeline (Overview workflow), opportunity scoring, and draft generation."
+license = "MIT"
+
+[lib]
+name = "x_growth_os_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "x-growth-os-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+strip = true
+lto = "thin"

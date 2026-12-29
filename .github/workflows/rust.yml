@@ -1,0 +1,30 @@
+name: Rust Engine CI
+
+on:
+  push:
+    paths: ["engine/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["engine/**"]
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Test (unit + JSON parity)
+        working-directory: engine
+        run: cargo test
+      - name: Clippy (engine library + binary)
+        working-directory: engine
+        run: cargo clippy --all-targets
+      - name: Release build
+        working-directory: engine
+        run: cargo build --release
+      - name: Smoke-run the pipeline CLI
+        run: |
+          ./engine/target/release/x-growth-os-engine run --fast --output /tmp/smoke.json
+          python3 -c "import json; d=json.load(open('/tmp/smoke.json')); assert d['engine']=='rust' and d['run']['status']=='COMPLETED' and len(d['drafts'])==8; print('smoke ok:', d['run']['id'])"

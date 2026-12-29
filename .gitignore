@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+.env
+backend/.env
+backend/*.db
+backend/__pycache__/
+android/
+ios/
+*.keystore
+*.jks
+keystore.properties
+engine/target/
+data/
+*.tsbuildinfo
