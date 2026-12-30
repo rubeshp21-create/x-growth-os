@@ -231,3 +231,20 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   after each completed run (auto-sync). Per-collection failures are
   isolated and reported; the header chip shows sync state.
   Details: [`docs/SYNC.md`](docs/SYNC.md).
+
+---
+
+## 40-Agent Upgrade — Phase 6: complete backups, engine snapshot & rollback
+
+- Frontend backups (v2) now include the **approvals queue** and **agent
+  job history** alongside trends/competitors/drafts/runs/settings.
+  Older exports without those sections restore with "keep current"
+  semantics for the missing parts — never a silent wipe.
+- Rust engine: `GET /backup` exports an engine snapshot (runs, drafts,
+  agent jobs, approvals, usage — no secrets, the engine holds none);
+  `POST /backup/import` merges by id (incoming wins) and refuses with
+  **409** while a run is in progress. Imported jobs capped at latest 20.
+- Settings shows the **database schema version** (live from
+  `schema_versions`), so migrations can be confirmed at a glance, with
+  a reminder to export a pre-migration backup first.
+- Rollback drill: [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).

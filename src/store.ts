@@ -148,8 +148,11 @@ export const useStore = create<State>()(
           competitors: p.competitors !== null ? (p.competitors as Competitor[]) : get().competitors,
           drafts: p.drafts !== null ? (p.drafts as Draft[]) : get().drafts,
           runs: p.runs !== null ? (p.runs as ResearchRun[]) : get().runs,
+          approvals: p.approvals !== null ? (p.approvals as ApprovalItem[]) : get().approvals,
+          agentJobs: p.agentJobs !== null ? (p.agentJobs as AgentJobRecord[]).slice(0, 20) : get().agentJobs,
           settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings, updatedAt: p.settings.updatedAt ?? now() } : get().settings,
         });
+        if (v.warnings.length) get().pushActivity(`Backup restored with notes: ${v.warnings.join(" ")}`, "info");
         return true;
       },
       resetDemo: () => set({ trends: DEMO_TRENDS, competitors: DEMO_COMPETITORS, drafts: [], runs: [], lastSync: null }),

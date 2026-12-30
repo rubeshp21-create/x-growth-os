@@ -205,3 +205,19 @@ export function authConfigured(settings: AppSettings): boolean {
 export function sessionValid(session: AuthSession | null, nowMs = Date.now()): boolean {
   return !!session && session.expiresAt > nowMs;
 }
+
+/** Latest applied DB migration from public.schema_versions (Phase 6:
+ *  shown in Settings so the owner can confirm pre/post-migration state). */
+export async function fetchSchemaVersion(
+  cfg: SupabaseConfig,
+  accessToken: string
+): Promise<{ version: number; name: string } | null> {
+  try {
+    const rows = await restSelect<{ version: number; name: string }>(
+      cfg, accessToken, "schema_versions", "select=version,name&order=version.desc&limit=1"
+    );
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}

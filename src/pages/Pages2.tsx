@@ -6,7 +6,7 @@ import { BarList, CategoryBadge, EmptyState, LineChart, ProvenanceBadge, Section
 import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv } from "../lib/engine";
 import { buildBackup } from "../lib/backup";
-import { supabaseConfig, testSupabaseConnection } from "../lib/supabase";
+import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import type { Weights } from "../types";
 
@@ -127,8 +127,8 @@ export function Strategy() {
 
 /* ============================ HISTORY ============================ */
 export function History() {
-  const { runs, drafts, deleteRun, clearHistory, pushActivity } = useStore();
-  const exportAll = () => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), version: 1, runs, drafts }, null, 2));
+  const { runs, drafts, deleteRun, clearHistory, pushActivity, trends, competitors, settings, approvals, agentJobs } = useStore();
+  const exportAll = () => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup({ trends, competitors, drafts, runs, approvals, agentJobs, settings }), null, 2));
   return (
     <div>
       <SectionTitle kicker="RESEARCH LEDGER" title="RESEARCH HISTORY"
@@ -293,10 +293,19 @@ export function Integrations() {
 
 /* ============================ SETTINGS ============================ */
 export function Settings() {
-  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs, session, syncStatus, syncNow, setLocalCredentials, clearLocalCredentials } = useStore();
+  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs, session, syncStatus, syncNow, setLocalCredentials, clearLocalCredentials, approvals, agentJobs } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState("");
   const [sbMsg, setSbMsg] = useState("");
+  const [dbSchema, setDbSchema] = useState<{ version: number; name: string } | null>(null);
+  useEffect(() => {
+    const cfg = supabaseConfig(settings);
+    if (cfg && session?.mode === "supabase" && session.accessToken) {
+      void fetchSchemaVersion(cfg, session.accessToken).then(setDbSchema);
+    } else {
+      setDbSchema(null);
+    }
+  }, [session, settings.supabaseUrl, settings.supabaseAnonKey]);
   const [localUser, setLocalUser] = useState("");
   const [localPass, setLocalPass] = useState("");
   const wkeys: (keyof Weights)[] = ["trendRelevance", "audienceRelevance", "originality", "timeliness", "discussionPotential", "brandAlignment", "evidenceQuality"];
@@ -428,8 +437,10 @@ export function Settings() {
           </div>
           <div className="panel p-5">
             <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-3">DATA MANAGEMENT</div>
+            <div className="flex justify-between text-xs mb-1"><span className="text-slate-400">Database schema version</span><span className="font-mono text-cyan-200">{dbSchema ? `v${dbSchema.version} (${dbSchema.name})` : session?.mode === "supabase" ? "unavailable — run migrations 0001+0002 in the Supabase SQL Editor" : "— sign in with Supabase to check"}</span></div>
+            <p className="text-[11px] text-slate-500 leading-relaxed mb-3">Before applying any new <span className="font-mono text-slate-300">supabase/migrations/</span> file: export a backup below, run the SQL, then confirm the version above increments. Backups include drafts, trends, competitors, runs, approvals, agent jobs, and sanitized settings — never credentials. Rollback drill: <span className="font-mono text-slate-300">docs/BACKUP_RESTORE.md</span>.</p>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup({ trends, competitors, drafts, runs, settings }), null, 2))} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Download size={13} /> EXPORT BACKUP JSON</button>
+              <button onClick={() => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup({ trends, competitors, drafts, runs, approvals, agentJobs, settings }), null, 2))} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Download size={13} /> EXPORT BACKUP JSON</button>
               <button onClick={() => downloadFile("x-growth-os-drafts.csv", draftsToCsv(drafts), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT DRAFTS CSV</button>
               <button onClick={() => fileRef.current?.click()} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Upload size={13} /> RESTORE BACKUP</button>
               <input ref={fileRef} type="file" accept="application/json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImport(f); e.target.value = ""; }} />

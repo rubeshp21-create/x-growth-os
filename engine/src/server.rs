@@ -36,7 +36,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
-use crate::usage::UsageLedger;
+use crate::usage::{UsageLedger, UsageSummary};
 use crate::content::{change_tone, char_count, enforce_length, expand_draft, generate_drafts, improve_hook, shorten_draft, to_thread};
 use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
@@ -268,7 +268,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
                         "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform",
                         "GET /agents", "POST /agents/run (SSE)", "POST /agents/cancel|pause|resume",
                         "GET /agents/jobs", "GET /approvals", "POST /approvals/decide",
-                        "GET /integrations", "GET /usage", "GET /news"],
+                        "GET /integrations", "GET /usage", "GET /news",
+                        "GET /backup", "POST /backup/import"],
         })),
         ("GET", "/trends") => {
             if crate::xapi::is_configured() {
@@ -376,6 +377,15 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*approvals).unwrap_or(Value::Null))
         }
         ("POST", "/approvals/decide") => handle_decide(&mut stream, state, &req),
+        ("GET", "/backup") => {
+            let runs = state.runs.lock().unwrap().clone();
+            let drafts = state.drafts.lock().unwrap().clone();
+            let jobs = state.jobs.lock().unwrap().clone();
+            let approvals = state.approvals.lock().unwrap().clone();
+            let value = backup_value(&runs, &drafts, &jobs, &approvals, &state.ledger.summary());
+            json_response(&mut stream, state, 200, "OK", &value)
+        }
+        ("POST", "/backup/import") => handle_backup_import(&mut stream, state, &req),
         _ => json_response(&mut stream, state, 404, "Not Found", &json!({"detail": "Route not found."})),
     }
 }
@@ -542,7 +552,7 @@ fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request
             if ap.status != "pending" {
                 return json_response(stream, state, 409, "Conflict", &json!({"detail": "This approval was already decided.", "approval": ap}));
             }
-            ap.status = if decision == "approve" { "approved" } else { "rejected" };
+            ap.status = if decision == "approve" { "approved".to_string() } else { "rejected".to_string() };
             ap.decided_at = Some(now_iso());
             let out = ap.clone();
             drop(approvals);
@@ -550,6 +560,114 @@ fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request
         }
         None => json_response(stream, state, 404, "Not Found", &json!({"detail": "Approval not found."})),
     }
+}
+
+/// Merge incoming records ahead of existing ones, de-duplicated by id
+/// (incoming copy wins for the same id). Used by backup import.
+pub fn merge_new_first<T: Clone>(existing: Vec<T>, incoming: Vec<T>, id_of: impl Fn(&T) -> String) -> Vec<T> {
+    let mut have = std::collections::HashSet::new();
+    let mut out: Vec<T> = Vec::new();
+    for item in incoming {
+        if have.insert(id_of(&item)) {
+            out.push(item);
+        }
+    }
+    for item in existing {
+        if !have.contains(&id_of(&item)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Engine snapshot for backup/restore (Phase 6). Contains operational data
+/// only — the engine holds no passwords or session tokens to leak, and the
+/// API/AI credentials live in env vars outside this snapshot.
+pub fn backup_value(
+    runs: &[ResearchRun],
+    drafts: &[Draft],
+    jobs: &[AgentJob],
+    approvals: &[Approval],
+    usage: &UsageSummary,
+) -> Value {
+    json!({
+        "app": "x-growth-os",
+        "schemaVersion": 2,
+        "kind": "engine-snapshot",
+        "exportedAt": now_iso(),
+        "engine": "rust",
+        "counts": {"runs": runs.len(), "drafts": drafts.len(), "agentJobs": jobs.len(), "approvals": approvals.len()},
+        "runs": runs,
+        "drafts": drafts,
+        "agentJobs": jobs,
+        "approvals": approvals,
+        "usage": usage,
+    })
+}
+
+fn parsed_field<T>(body: &Value, key: &str) -> Result<Option<Vec<T>>, String>
+where
+    T: serde::de::DeserializeOwned,
+{
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|e| format!("Field '{key}' is invalid: {e}")),
+    }
+}
+
+fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    if RunGuard::is_running(&state.running) {
+        return json_response(stream, state, 409, "Conflict", &json!({
+            "detail": "A run is in progress — wait for it to finish before importing a backup."
+        }));
+    }
+    let body = req.body_json();
+    let parse_all = |label: &str| -> Result<Vec<Value>, (u16, String)> {
+        match body.get(label) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => Ok(a.clone()),
+            Some(_) => Err((400, format!("Field '{label}' must be an array."))),
+        }
+    };
+    for label in ["runs", "drafts", "agentJobs", "approvals"] {
+        if let Err((code, msg)) = parse_all(label) {
+            return json_response(stream, state, code, "Bad Request", &json!({"detail": msg}));
+        }
+    }
+    let runs_in: Vec<ResearchRun> = match parsed_field(&body, "runs") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let drafts_in: Vec<Draft> = match parsed_field(&body, "drafts") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let jobs_in: Vec<AgentJob> = match parsed_field(&body, "agentJobs") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let approvals_in: Vec<Approval> = match parsed_field(&body, "approvals") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let (mut runs, mut drafts, mut jobs, mut approvals) = (
+        state.runs.lock().unwrap(),
+        state.drafts.lock().unwrap(),
+        state.jobs.lock().unwrap(),
+        state.approvals.lock().unwrap(),
+    );
+    *runs = merge_new_first(std::mem::take(&mut *runs), runs_in, |r| r.id.clone());
+    *drafts = merge_new_first(std::mem::take(&mut *drafts), drafts_in, |d| d.id.clone());
+    *jobs = merge_new_first(std::mem::take(&mut *jobs), jobs_in, |j| j.id.clone());
+    jobs.truncate(20);
+    *approvals = merge_new_first(std::mem::take(&mut *approvals), approvals_in, |a| a.id.clone());
+    json_response(stream, state, 200, "OK", &json!({
+        "imported": true,
+        "counts": {"runs": runs.len(), "drafts": drafts.len(), "agentJobs": jobs.len(), "approvals": approvals.len()},
+        "note": "Backup records merged into the engine store (de-duplicated by id).",
+    }))
 }
 
 fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
@@ -599,4 +717,30 @@ fn handle_transform(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Requ
         }
     };
     json_response(stream, state, 200, "OK", &result)
+}
+
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use crate::usage::UsageLedger;
+
+    #[test]
+    fn backup_value_shape_and_no_secret_keys() {
+        let usage = UsageLedger::new(0.0, 0.0).summary();
+        let v = backup_value(&[], &[], &[], &[], &usage);
+        assert_eq!(v["kind"], "engine-snapshot");
+        assert_eq!(v["schemaVersion"], 2);
+        let text = v.to_string();
+        assert!(!text.contains("X_BEARER_TOKEN"), "no env/token names in snapshot");
+        assert!(!text.to_lowercase().contains("password"), "no credential fields in snapshot");
+    }
+
+    #[test]
+    fn merge_new_first_dedupes_by_id_incoming_wins() {
+        let existing = vec!["a".to_string(), "b".to_string()];
+        let incoming = vec!["b".to_string(), "c".to_string()];
+        let merged = merge_new_first(existing, incoming, |s| s.clone());
+        assert_eq!(merged, vec!["b".to_string(), "c".to_string(), "a".to_string()]);
+    }
 }

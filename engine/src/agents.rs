@@ -39,13 +39,13 @@ pub const DEPT_ENGAGEMENT: &str = "Replies & Engagement";
 pub const DEPT_ANALYTICS: &str = "Analytics & Strategy";
 pub const DEPT_MONEY: &str = "Money & Bot Team";
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDef {
     pub id: u8,
     pub code: &'static str,
-    pub name: &'static str,
-    pub department: &'static str,
+    pub name: String,
+    pub department: String,
     pub department_index: u8,
     pub description: &'static str,
     pub inputs: &'static [&'static str],
@@ -59,8 +59,8 @@ macro_rules! agent {
         AgentDef {
             id: $id,
             code: $code,
-            name: $name,
-            department: $dept,
+            name: $name.to_string(),
+            department: $dept.to_string(),
             department_index: $dix,
             description: $desc,
             inputs: $ins,
@@ -243,29 +243,29 @@ pub fn topo_order(mut defs: Vec<AgentDef>) -> Vec<AgentDef> {
 
 // ------------------------------------------------------------------- run types
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Approval {
     pub id: String,
     pub agent_id: u8,
-    pub agent_name: &'static str,
-    pub action_type: &'static str,
+    pub agent_name: String,
+    pub action_type: String,
     pub title: String,
     pub draft_text: String,
-    pub status: &'static str, // pending | approved | rejected
+    pub status: String, // pending | approved | rejected
     pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<String>,
     pub provenance: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentResult {
     pub agent_id: u8,
     pub code: String,
-    pub name: &'static str,
-    pub department: &'static str,
+    pub name: String,
+    pub department: String,
     pub status: String,
     pub detail: String,
     pub started_at: String,
@@ -276,7 +276,7 @@ pub struct AgentResult {
     pub provenance: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentJob {
     pub id: String,
@@ -413,11 +413,11 @@ fn push_approval(approvals: &mut Vec<Approval>, ctx: &Ctx, def: &AgentDef, actio
     approvals.push(Approval {
         id: uid("appr"),
         agent_id: def.id,
-        agent_name: def.name,
-        action_type,
+        agent_name: def.name.to_string(),
+        action_type: action_type.to_string(),
         title: title.as_ref().to_string(),
         draft_text,
-        status: "pending",
+        status: "pending".to_string(),
         created_at: now_iso(),
         decided_at: None,
         provenance: ctx.provenance.clone(),
@@ -593,8 +593,8 @@ pub fn run_agents(
             results.push(AgentResult {
                 agent_id: def.id,
                 code: def.code.to_string(),
-                name: def.name,
-                department: def.department,
+                name: def.name.to_string(),
+                department: def.department.to_string(),
                 status: "SKIPPED".into(),
                 detail: "Cancelled by user before this agent ran.".into(),
                 started_at: now_iso(),
@@ -615,8 +615,8 @@ pub fn run_agents(
             results.push(AgentResult {
                 agent_id: def.id,
                 code: def.code.to_string(),
-                name: def.name,
-                department: def.department,
+                name: def.name.to_string(),
+                department: def.department.to_string(),
                 status: "SKIPPED".into(),
                 detail: "Cancelled while paused.".into(),
                 started_at: now_iso(),
@@ -631,7 +631,7 @@ pub fn run_agents(
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        on_event(AgentEvent::Started(*def));
+        on_event(AgentEvent::Started(def.clone()));
         let agent_started_at = now_iso();
         let t0 = Instant::now();
         let a0 = approvals.len();
@@ -646,8 +646,8 @@ pub fn run_agents(
         let result = AgentResult {
             agent_id: def.id,
             code: def.code.to_string(),
-            name: def.name,
-            department: def.department,
+            name: def.name.to_string(),
+            department: def.department.to_string(),
             status,
             detail,
             started_at: agent_started_at,

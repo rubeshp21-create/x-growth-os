@@ -36,6 +36,10 @@ export interface BackupPayload {
   competitors: unknown[] | null;
   drafts: unknown[] | null;
   runs: unknown[] | null;
+  /** Phase 6: owner approval queue snapshot (null in older exports). */
+  approvals: unknown[] | null;
+  /** Phase 6: agent job history snapshot (null in older exports). */
+  agentJobs: unknown[] | null;
   settings: AppSettings | null;
 }
 
@@ -43,7 +47,7 @@ export interface BackupFile {
   app: typeof BACKUP_APP;
   schemaVersion: number;
   exportedAt: string;
-  counts: { trends: number; competitors: number; drafts: number; runs: number };
+  counts: { trends: number; competitors: number; drafts: number; runs: number; approvals: number; agentJobs: number };
   data: BackupPayload;
 }
 
@@ -52,6 +56,8 @@ export function buildBackup(input: {
   competitors: unknown[];
   drafts: unknown[];
   runs: unknown[];
+  approvals?: unknown[];
+  agentJobs?: unknown[];
   settings: AppSettings;
 }): BackupFile {
   const clean = stripSecrets(input);
@@ -64,12 +70,16 @@ export function buildBackup(input: {
       competitors: input.competitors.length,
       drafts: input.drafts.length,
       runs: input.runs.length,
+      approvals: input.approvals?.length ?? 0,
+      agentJobs: input.agentJobs?.length ?? 0,
     },
     data: {
       trends: clean.trends,
       competitors: clean.competitors,
       drafts: clean.drafts,
       runs: clean.runs,
+      approvals: clean.approvals ?? null,
+      agentJobs: clean.agentJobs ?? null,
       settings: clean.settings,
     },
   };
@@ -135,10 +145,23 @@ export function validateBackup(input: unknown): BackupValidation {
   const competitors = Array.isArray(src.competitors) ? src.competitors : null;
   const drafts = Array.isArray(src.drafts) ? src.drafts : null;
   const runs = Array.isArray(src.runs) ? src.runs : null;
-  if (src.trends !== undefined && !Array.isArray(src.trends)) errors.push("trends must be an array.");
-  if (src.drafts !== undefined && !Array.isArray(src.drafts)) errors.push("drafts must be an array.");
-  if (src.competitors !== undefined && !Array.isArray(src.competitors)) errors.push("competitors must be an array.");
-  if (src.runs !== undefined && !Array.isArray(src.runs)) errors.push("runs must be an array.");
+  const approvals = Array.isArray(src.approvals) ? src.approvals : null;
+  const agentJobs = Array.isArray(src.agentJobs) ? src.agentJobs : null;
+  // A null section means "absent in this export" (older backups) — restore keeps the current value.
+  if (src.trends !== undefined && src.trends !== null && !Array.isArray(src.trends)) errors.push("trends must be an array.");
+  if (src.drafts !== undefined && src.drafts !== null && !Array.isArray(src.drafts)) errors.push("drafts must be an array.");
+  if (src.competitors !== undefined && src.competitors !== null && !Array.isArray(src.competitors)) errors.push("competitors must be an array.");
+  if (src.runs !== undefined && src.runs !== null && !Array.isArray(src.runs)) errors.push("runs must be an array.");
+  if (src.approvals !== undefined && src.approvals !== null && !Array.isArray(src.approvals)) errors.push("approvals must be an array.");
+  if (src.agentJobs !== undefined && src.agentJobs !== null && !Array.isArray(src.agentJobs)) errors.push("agentJobs must be an array.");
+  (approvals ?? []).forEach((a, i) => {
+    if (!isRecord(a) || typeof a.id !== "string" || typeof a.agentId !== "number") errors.push(`approvals[${i}] is missing required id/agentId fields`);
+  });
+  (agentJobs ?? []).forEach((j, i) => {
+    if (!isRecord(j) || typeof j.id !== "string" || !Array.isArray(j.results)) errors.push(`agentJobs[${i}] is missing required id/results fields`);
+  });
+  if (rawVersion >= 2 && approvals === null) warnings.push("Backup has no approvals section (older export) — current approvals will be kept.");
+  if (rawVersion >= 2 && agentJobs === null) warnings.push("Backup has no agentJobs section (older export) — current agent job history will be kept.");
   checkDrafts(drafts ?? [], errors);
   checkTrends(trends ?? [], errors);
 
@@ -150,7 +173,7 @@ export function validateBackup(input: unknown): BackupValidation {
     version: rawVersion,
     errors,
     warnings,
-    payload: { trends, competitors, drafts, runs, settings },
+    payload: { trends, competitors, drafts, runs, approvals, agentJobs, settings },
   };
 }
 
