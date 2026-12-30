@@ -140,3 +140,31 @@ Local alternative: `npm run build && npx cap add android && npx cap sync android
 3. Scheduled research (GitHub Actions cron + optional local scheduler), incremental sync with cursors.
 4. Posting-time analysis and best-post rankings from real synced data; weekly/monthly report emails (local only).
 5. Signed release APK distribution and Play Console listing (optional).
+
+---
+
+## 40-Agent Upgrade — Phase 1: authentication, shared database, backups
+
+Branch: `feature/40-agent-upgrade` (production `main` is unchanged until you merge).
+
+- **Single-owner login** — Supabase Auth (username maps to the owner email),
+  no public registration, persistent sessions with silent refresh, secure
+  logout. Optional local device gate (salted hash only) for offline use.
+  Setup: [`supabase/README.md`](supabase/README.md).
+- **Shared database foundation** — additive, versioned Postgres schema
+  (`supabase/migrations/0001_initial_schema.sql`): trends, competitors,
+  drafts, content history, engagement, analytics, experiments, calendar,
+  publish records, sponsorships, campaigns, invoices, payouts, rate cards,
+  agent jobs/logs, approvals, API usage. Owner-only Row Level Security on
+  every table. Drafts sync PC/Android now; remaining tables follow in later
+  phases.
+- **Versioned backups** — export/import with validation before restore;
+  backups deep-strip passwords, tokens, and API keys; v1 backups remain
+  restorable. See [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).
+- **License hygiene** — MIT `LICENSE` + `THIRD_PARTY_NOTICES.md`.
+- **Spending caps** — daily/monthly USD limits are configurable in Settings
+  (enforcement lands with the API/agent phases).
+
+Full audit & phased plan: [`docs/AGENT_UPGRADE_AUDIT.md`](docs/AGENT_UPGRADE_AUDIT.md).
+Unconfigured installs keep working exactly as before (clearly labeled local
+demo mode); configuring Supabase turns on real login + sync.

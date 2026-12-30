@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart3, BrainCircuit, ClipboardList, Crosshair, Home, LayoutDashboard, Plug2, Radar,
-  Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square,
+  Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut,
 } from "lucide-react";
 import { useStore } from "./store";
 import Landing from "./components/Landing";
+import LockScreen from "./components/LockScreen";
+import { authConfigured } from "./lib/supabase";
 import { Competitors, Content, DraftStudio, Overview, Radar as RadarPage } from "./pages/Pages";
 import { Analytics, History, Integrations, Settings, Strategy } from "./pages/Pages2";
 
@@ -58,13 +60,17 @@ function PipelineOverlay() {
 }
 
 export default function App() {
-  const { entered, setEntered, view, setView, running, initiate, settings, drafts } = useStore();
+  const { entered, setEntered, view, setView, running, initiate, settings, drafts, session, signOut, ensureSession, syncStatus } = useStore();
   const [collapsed, setCollapsed] = useState(false);
   const [showPipeline, setShowPipeline] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle("reduce-motion", !!settings.reduceMotion);
   }, [settings.reduceMotion]);
+
+  // Refresh an expired Supabase session on launch; clears to the lock
+  // screen if the refresh token is no longer valid (session-expiry handling).
+  useEffect(() => { void ensureSession(); }, []);
 
   useEffect(() => {
     if (running) setShowPipeline(true);
@@ -74,6 +80,10 @@ export default function App() {
   const startCycle = () => { setEntered(true); void initiate(); };
 
   if (!entered) return <Landing onEnter={() => setEntered(true)} />;
+
+  // Single-owner gate: when authentication is configured (Supabase or local
+  // device password) there is no guest access to the dashboard.
+  if (authConfigured(settings) && !session) return <LockScreen />;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics
@@ -120,6 +130,18 @@ export default function App() {
             {NAV.find((n) => n.id === view)?.label.toUpperCase()} <span className="text-slate-700 mx-2">/</span> <span className="text-emerald-300">●</span> RUST ENGINE · DEMO ADAPTERS
           </div>
           <div className="ml-auto flex items-center gap-2">
+            {session ? (
+              <span className="hidden md:inline-flex items-center gap-2 text-[10px] font-mono text-slate-400">
+                <span className="text-emerald-300">●</span> {session.username.toUpperCase()} · {session.mode === "supabase" ? (syncStatus === "synced" ? "SUPABASE SYNCED" : syncStatus === "syncing" ? "SYNCING…" : "SUPABASE") : "LOCAL SESSION"}
+              </span>
+            ) : (
+              <span className="hidden md:inline-flex items-center gap-1.5 text-[10px] font-mono text-amber-300 border border-amber-400/30 bg-amber-400/5 px-2 py-1 rounded-sm" title="Open Settings → Owner Authentication to protect this app with a login">
+                LOCAL DEMO · NO LOGIN CONFIGURED
+              </span>
+            )}
+            {session && (
+              <button onClick={() => void signOut()} className="btn-ghost px-3 py-2 text-[10px] flex items-center gap-1.5" title="Secure logout"><LogOut size={12} /> LOGOUT</button>
+            )}
             <button onClick={() => setShowPipeline(true)} disabled={!running} className="btn-ghost px-3 py-2 text-[10px] hidden sm:flex items-center gap-1.5"><Swords size={12} /> PIPELINE</button>
             <button disabled={running} onClick={startCycle} className="btn-primary px-4 py-2.5 text-[10px] flex items-center gap-2"><Rocket size={13} /> {running ? "RUNNING…" : "INITIATE GROWTH INTELLIGENCE"}</button>
           </div>

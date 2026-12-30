@@ -1,9 +1,12 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { ActivityItem, AppSettings, Competitor, Draft, ResearchRun, StageRecord, Trend } from "./types";
+import type { ActivityItem, AppSettings, AuthSession, Competitor, Draft, ResearchRun, StageRecord, SyncState, Trend } from "./types";
 import { DEMO_COMPETITORS, DEMO_TRENDS, PIPELINE_STAGES } from "./data/demo";
 import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
+import { validateBackup } from "./lib/backup";
+import { hashLocalPassword, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
+import { syncDrafts, type SyncResult } from "./lib/sync";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   weights: { trendRelevance: 20, audienceRelevance: 20, originality: 15, timeliness: 15, discussionPotential: 10, brandAlignment: 12, evidenceQuality: 8 },
@@ -17,6 +20,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceMotion: false,
   accent: "#22d3ee",
   useRustEngine: true,
+  supabaseUrl: "",
+  supabaseAnonKey: "",
+  ownerUsername: "",
+  ownerEmail: "",
+  autoSync: false,
+  dailySpendLimitUsd: 0,
+  monthlySpendLimitUsd: 0,
 };
 
 interface State {
@@ -32,6 +42,8 @@ interface State {
   cancelRequested: boolean;
   activeStages: { id: number; name: string; status: string; detail: string }[];
   lastSync: string | null;
+  session: AuthSession | null;
+  syncStatus: SyncState;
   setEntered: (v: boolean) => void;
   setView: (v: string) => void;
   pushActivity: (message: string, kind?: ActivityItem["kind"]) => void;
@@ -48,6 +60,12 @@ interface State {
   clearHistory: () => void;
   restoreBackup: (data: any) => boolean;
   resetDemo: () => void;
+  signIn: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signOut: () => Promise<void>;
+  ensureSession: () => Promise<boolean>;
+  setLocalCredentials: (username: string, password: string) => Promise<boolean>;
+  clearLocalCredentials: () => void;
+  syncNow: () => Promise<SyncResult>;
 }
 
 const now = () => new Date().toISOString();
@@ -72,6 +90,8 @@ export const useStore = create<State>()(
       cancelRequested: false,
       activeStages: PIPELINE_STAGES.map((name, i) => ({ id: i + 1, name, status: "PENDING", detail: "" })),
       lastSync: null,
+      session: null,
+      syncStatus: "idle",
 
       setEntered: (v) => set({ entered: v }),
       setView: (v) => set({ view: v, entered: true }),
@@ -79,7 +99,10 @@ export const useStore = create<State>()(
         set((s) => ({ activity: [{ id: uid("act"), time: now(), message, kind }, ...s.activity].slice(0, 60) })),
       addCompetitor: (c) => set((s) => ({ competitors: [c, ...s.competitors] })),
       removeCompetitor: (id) => set((s) => ({ competitors: s.competitors.filter((c) => c.id !== id) })),
-      upsertDraft: (d) => set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? d : x)) : [d, ...s.drafts] })),
+      upsertDraft: (d) => {
+        const nd: Draft = { ...d, updatedAt: now() };
+        set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? nd : x)) : [nd, ...s.drafts] }));
+      },
       removeDraft: (id) => set((s) => ({ drafts: s.drafts.filter((d) => d.id !== id) })),
       setSettings: (settings) => set({ settings }),
       setTrends: (trends) => set({ trends }),
@@ -91,17 +114,120 @@ export const useStore = create<State>()(
       deleteRun: (id) => set((s) => ({ runs: s.runs.filter((r) => r.id !== id) })),
       clearHistory: () => set({ runs: [], lastSync: null }),
       restoreBackup: (data) => {
-        if (!data || typeof data !== "object") return false;
+        // Validate (schema version + shape + secret stripping) BEFORE applying.
+        const v = validateBackup(data);
+        if (!v.ok || !v.payload) return false;
+        const p = v.payload;
         set({
-          trends: Array.isArray(data.trends) && data.trends.length ? data.trends : get().trends,
-          competitors: Array.isArray(data.competitors) ? data.competitors : get().competitors,
-          drafts: Array.isArray(data.drafts) ? data.drafts : get().drafts,
-          runs: Array.isArray(data.runs) ? data.runs : get().runs,
-          settings: data.settings ? { ...DEFAULT_SETTINGS, ...data.settings } : get().settings,
+          trends: p.trends && p.trends.length ? (p.trends as Trend[]) : get().trends,
+          competitors: p.competitors !== null ? (p.competitors as Competitor[]) : get().competitors,
+          drafts: p.drafts !== null ? (p.drafts as Draft[]) : get().drafts,
+          runs: p.runs !== null ? (p.runs as ResearchRun[]) : get().runs,
+          settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings } : get().settings,
         });
         return true;
       },
       resetDemo: () => set({ trends: DEMO_TRENDS, competitors: DEMO_COMPETITORS, drafts: [], runs: [], lastSync: null }),
+
+      // ---- Single-owner auth (Supabase primary, local device gate fallback) ----
+      signIn: async (username, password) => {
+        const settings = get().settings;
+        const cfg = supabaseConfig(settings);
+        try {
+          if (cfg) {
+            const session = await signInWithPassword(cfg, settings, username, password);
+            set({ session, entered: true, syncStatus: "idle" });
+            get().pushActivity(`Signed in as ${session.username} (Supabase Auth).`, "success");
+            return { ok: true };
+          }
+          if (settings.localUsername && settings.localPasswordHash && settings.localPasswordSalt) {
+            if (username.trim().toLowerCase() !== settings.localUsername.toLowerCase()) {
+              return { ok: false, error: "Unknown username for this device." };
+            }
+            const hash = await hashLocalPassword(password, settings.localPasswordSalt);
+            if (hash !== settings.localPasswordHash) return { ok: false, error: "Incorrect password." };
+            const session: AuthSession = { mode: "local", username: settings.localUsername, expiresAt: Date.now() + 7 * 24 * 3600 * 1000 };
+            set({ session, entered: true });
+            get().pushActivity(`Signed in locally as ${session.username} (device gate — configure Supabase for sync + real account security).`, "success");
+            return { ok: true };
+          }
+          return { ok: false, error: "No authentication configured yet. In Settings, configure Supabase or set a local device password." };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      signOut: async () => {
+        const s = get();
+        const cfg = supabaseConfig(s.settings);
+        if (s.session?.mode === "supabase" && cfg) await signOutRemote(cfg, s.session.accessToken).catch(() => undefined);
+        set({ session: null, entered: false, syncStatus: "idle" });
+        s.pushActivity("Signed out. Session cleared.", "info");
+      },
+      ensureSession: async () => {
+        const s = get().session;
+        if (!s) return false;
+        if (sessionValid(s)) return true;
+        if (s.mode === "supabase") {
+          const cfg = supabaseConfig(get().settings);
+          if (cfg && s.refreshToken) {
+            try {
+              const ns = await refreshSession(cfg, s);
+              set({ session: ns });
+              return true;
+            } catch { /* fall through: return to lock screen */ }
+          }
+        }
+        set({ session: null });
+        return false;
+      },
+      setLocalCredentials: async (username, password) => {
+        const salt = randomSalt();
+        const hash = await hashLocalPassword(password, salt);
+        set((st) => ({ settings: { ...st.settings, localUsername: username.trim(), localPasswordHash: hash, localPasswordSalt: salt } }));
+        get().pushActivity("Local device password set (salted hash only — the plain password is never stored).", "success");
+        return true;
+      },
+      clearLocalCredentials: () => {
+        set((st) => {
+          const settings = { ...st.settings };
+          delete settings.localUsername;
+          delete settings.localPasswordHash;
+          delete settings.localPasswordSalt;
+          return { settings, session: st.session?.mode === "local" ? null : st.session };
+        });
+        get().pushActivity("Local device password removed.", "info");
+      },
+
+      // ---- PC/Android sync via Supabase (drafts foundation) ----
+      syncNow: async () => {
+        const s = get();
+        const cfg = supabaseConfig(s.settings);
+        if (!cfg || !s.session || s.session.mode !== "supabase") {
+          set({ syncStatus: "local-only" });
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Supabase sync unavailable — configure Supabase in Settings and sign in with it." } as SyncResult;
+        }
+        set({ syncStatus: "syncing" });
+        try {
+          let session = s.session;
+          if (!sessionValid(session)) {
+            session = await refreshSession(cfg, session);
+            set({ session });
+          }
+          const { result, merged } = await syncDrafts(s.settings, session, s.drafts);
+          if (!result.ok) {
+            set({ syncStatus: "error" });
+            return result;
+          }
+          set({ drafts: merged, syncStatus: "synced", lastSync: now() });
+          s.pushActivity(`Supabase sync complete: pushed ${result.pushed}, pulled ${result.pulled}, ${result.merged} drafts total.`, "success");
+          return result;
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e);
+          set({ syncStatus: "error" });
+          s.pushActivity(`Supabase sync failed: ${error}`, "alert");
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error } as SyncResult;
+        }
+      },
 
       // ---- Entry point: delegate to the Rust engine when reachable ----
       initiate: async () => {
@@ -173,6 +299,7 @@ export const useStore = create<State>()(
             ],
           }));
           get().pushActivity(`Intelligence cycle ${output.run.status.toLowerCase()} (Rust engine): ${output.run.draftsGenerated} drafts ready for review.`, "success");
+          if (settings.autoSync) void get().syncNow();
         } catch (e) {
           rustAbort = null;
           if (get().cancelRequested) {
@@ -270,8 +397,9 @@ export const useStore = create<State>()(
         };
         set((st) => ({ runs: [run, ...st.runs], running: false, lastSync: now(), cancelRequested: false }));
         get().pushActivity(`Intelligence cycle ${run.status.toLowerCase()}: ${run.draftsGenerated} drafts ready for review.`, cancelled ? "alert" : "success");
+        if (get().settings.autoSync) void get().syncNow();
       },
     }),
-    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync }) }
+    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync, session: s.session, syncStatus: s.syncStatus }) }
   )
 );

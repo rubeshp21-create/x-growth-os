@@ -1,10 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Ban, Download, KeyRound, Plug, RefreshCw, RotateCcw, ShieldCheck, Trash2, TrendingUp, Upload } from "lucide-react";
+import { AlertTriangle, Ban, Database, Download, KeyRound, Lock, Plug, RefreshCw, RotateCcw, ShieldCheck, Trash2, TrendingUp, Upload } from "lucide-react";
 import { useStore, DEFAULT_SETTINGS } from "../store";
 import { BarList, CategoryBadge, EmptyState, LineChart, ProvenanceBadge, SectionTitle, fmtDate } from "../components/ui";
 import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv } from "../lib/engine";
+import { buildBackup } from "../lib/backup";
+import { supabaseConfig, testSupabaseConnection } from "../lib/supabase";
 import type { Weights } from "../types";
 
 const fade = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
@@ -161,9 +163,22 @@ export function History() {
 
 /* ============================ INTEGRATIONS ============================ */
 export function Integrations() {
-  const { settings, setSettings, lastSync, pushActivity } = useStore();
+  const { settings, setSettings, lastSync, pushActivity, session, syncStatus, syncNow } = useStore();
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [sbResult, setSbResult] = useState<string | null>(null);
+  const testSupabase = async () => {
+    const cfg = supabaseConfig(settings);
+    if (!cfg) { setSbResult("Supabase is not configured yet. Set the Project URL + anon key in Settings → Owner Authentication & Sync (guide: supabase/README.md)."); return; }
+    setSbResult("Testing Supabase connection…");
+    try {
+      const ok = await testSupabaseConnection(cfg);
+      setSbResult(ok ? "Supabase reachable — URL and anon key accepted. " + (session?.mode === "supabase" ? "You are signed in; data syncs under your owner account (RLS)." : "Now sign in with your owner username + password to enable sync.")
+        : "Supabase responded but rejected the configuration. Re-copy the Project URL and anon key from Project Settings → API.");
+    } catch {
+      setSbResult("Supabase not reachable from this browser/device right now. Check the URL and your connection — the app keeps working locally (offline cache).");
+    }
+  };
   const test = async () => {
     setTesting(true); setTestResult(null);
     await new Promise((r) => setTimeout(r, 900));
@@ -218,6 +233,21 @@ export function Integrations() {
           </div>
           <p className="text-[11px] text-slate-500 mt-4">Quota/permission_reachability is reported by the backend when connected; missing permissions are surfaced, never silently ignored.</p>
         </div>
+        <div className="panel p-5">
+          <div className="flex items-center gap-2 font-display tracking-widest text-sm"><Database size={16} className="text-cyan-300" /> SUPABASE — LOGIN & SHARED DATABASE</div>
+          <div className="mt-3 space-y-2 text-sm">
+            <div className="flex justify-between"><span className="text-slate-400">Status</span><span className={`font-mono text-xs ${supabaseConfig(settings) ? "text-emerald-300" : "text-amber-300"}`}>{supabaseConfig(settings) ? (session?.mode === "supabase" ? `SIGNED IN · SYNC ${syncStatus.toUpperCase()}` : "CONFIGURED — SIGN IN REQUIRED") : "NOT CONFIGURED"}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Auth</span><span className="font-mono text-xs text-cyan-200">Supabase Auth · username → owner email</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Database</span><span className="font-mono text-xs text-cyan-200">Postgres · owner-only RLS · migrations in supabase/</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Sync</span><span className="font-mono text-xs text-cyan-200">Drafts now · more tables in later phases</span></div>
+          </div>
+          <div className="flex flex-wrap gap-2 mt-4">
+            <button onClick={() => void testSupabase()} className="btn-primary px-5 py-3 text-[11px] flex items-center gap-2"><RefreshCw size={13} /> TEST SUPABASE</button>
+            <button onClick={async () => { const r = await syncNow(); setSbResult(r.ok ? `Sync complete — pushed ${r.pushed}, pulled ${r.pulled}, ${r.merged} drafts total.` : `Sync unavailable: ${r.error || "sign in with Supabase first."}`); }} className="btn-ghost px-5 py-3 text-[11px]">SYNC NOW</button>
+          </div>
+          {sbResult && <p className="text-xs text-slate-300 mt-3 leading-relaxed">{sbResult}</p>}
+          <p className="text-[11px] text-slate-500 mt-4 leading-relaxed">Only the publishable anon key ever reaches this frontend; Row Level Security in PostgreSQL enforces owner-only access on every table. Passwords are verified by Supabase Auth over HTTPS and are never stored by the app. Setup steps: <span className="font-mono text-slate-300">supabase/README.md</span>.</p>
+        </div>
         <div className="panel p-5 lg:col-span-2">
           <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-2">EXECUTION MODES</div>
           <div className="grid md:grid-cols-2 gap-3 text-xs text-slate-400 leading-relaxed">
@@ -232,9 +262,12 @@ export function Integrations() {
 
 /* ============================ SETTINGS ============================ */
 export function Settings() {
-  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs } = useStore();
+  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs, session, syncStatus, syncNow, setLocalCredentials, clearLocalCredentials } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState("");
+  const [sbMsg, setSbMsg] = useState("");
+  const [localUser, setLocalUser] = useState("");
+  const [localPass, setLocalPass] = useState("");
   const wkeys: (keyof Weights)[] = ["trendRelevance", "audienceRelevance", "originality", "timeliness", "discussionPotential", "brandAlignment", "evidenceQuality"];
   const labels: Record<keyof Weights, string> = { trendRelevance: "TREND RELEVANCE", audienceRelevance: "AUDIENCE RELEVANCE", originality: "ORIGINALITY", timeliness: "TIMELINESS", discussionPotential: "DISCUSSION POTENTIAL", brandAlignment: "BRAND ALIGNMENT", evidenceQuality: "EVIDENCE QUALITY" };
   const totalW = Object.values(settings.weights).reduce((a, b) => a + b, 0);
@@ -286,9 +319,86 @@ export function Settings() {
             ))}</div>
           </div>
           <div className="panel p-5">
+            <div className="flex items-center gap-2 text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-1"><Database size={13} /> OWNER AUTHENTICATION & SYNC (SUPABASE)</div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Single-owner login (username + password, no registration) and the shared PC/Android database run on Supabase.
+              Setup guide: <span className="font-mono text-cyan-200/90">supabase/README.md</span> in the repo. Values below are stored only in this browser — never committed and never included in backups.
+              Status: <span className="font-mono text-slate-300">{supabaseConfig(settings) ? (session?.mode === "supabase" ? `SIGNED IN AS ${session.username.toUpperCase()} · SYNC: ${syncStatus.toUpperCase()}` : "CONFIGURED — SIGN IN REQUIRED") : settings.localPasswordHash ? "LOCAL DEVICE GATE ACTIVE" : "NOT CONFIGURED — OPEN DEMO MODE"}</span>
+            </p>
+            <label className="lbl mt-4">SUPABASE PROJECT URL</label>
+            <input value={settings.supabaseUrl || ""} onChange={(e) => setSettings({ ...settings, supabaseUrl: e.target.value })} className="input font-mono text-xs" placeholder="https://your-project.supabase.co" />
+            <label className="lbl mt-3">SUPABASE ANON KEY (PUBLISHABLE — RLS PROTECTS YOUR DATA)</label>
+            <input type="password" value={settings.supabaseAnonKey || ""} onChange={(e) => setSettings({ ...settings, supabaseAnonKey: e.target.value })} className="input font-mono text-xs" placeholder="eyJhbGciOi…" autoComplete="off" />
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="lbl mt-3">OWNER USERNAME</label>
+                <input value={settings.ownerUsername || ""} onChange={(e) => setSettings({ ...settings, ownerUsername: e.target.value })} className="input text-xs" placeholder="owner" autoComplete="off" />
+              </div>
+              <div>
+                <label className="lbl mt-3">OWNER EMAIL (SUPABASE AUTH USER)</label>
+                <input value={settings.ownerEmail || ""} onChange={(e) => setSettings({ ...settings, ownerEmail: e.target.value })} className="input text-xs" placeholder="you@example.com" autoComplete="off" />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <button onClick={async () => {
+                const cfg = supabaseConfig(settings);
+                if (!cfg) { setSbMsg("Supabase URL + anon key are not set yet."); return; }
+                setSbMsg("Testing…");
+                try { setSbMsg((await testSupabaseConnection(cfg)) ? "Supabase reachable — Project URL and anon key accepted. You can sign in and sync." : "Supabase responded but rejected the key/URL (check Project Settings → API values)."); }
+                catch { setSbMsg("Could not reach Supabase from this device/browser. Check the URL and your connection."); }
+              }} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><RefreshCw size={12} /> TEST SUPABASE CONNECTION</button>
+              <button onClick={async () => {
+                setSbMsg("Syncing drafts with Supabase…");
+                const r = await syncNow();
+                setSbMsg(r.ok ? `Sync complete — pushed ${r.pushed}, pulled ${r.pulled}, ${r.merged} drafts total.` : `Sync unavailable: ${r.error || "sign in with Supabase first."}`);
+              }} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Database size={12} /> SYNC NOW</button>
+            </div>
+            <label className="flex items-center gap-3 text-sm text-slate-300 cursor-pointer mt-4">
+              <input type="checkbox" checked={settings.autoSync === true} onChange={(e) => setSettings({ ...settings, autoSync: e.target.checked })} className="accent-cyan-400 w-4 h-4" />
+              Auto-sync drafts to Supabase after each completed intelligence cycle
+            </label>
+            <div className="mt-5 pt-4 border-t border-line/60">
+              <div className="flex items-center gap-2 text-[10px] font-mono tracking-[0.3em] text-slate-400"><Lock size={12} /> LOCAL DEVICE GATE (OFFLINE FALLBACK)</div>
+              {settings.localPasswordHash ? (
+                <div className="flex flex-wrap items-center gap-2 mt-3">
+                  <span className="text-xs text-emerald-200 font-mono">Local password set for “{settings.localUsername}” (salted hash only).</span>
+                  <button onClick={() => { clearLocalCredentials(); setSbMsg("Local device password removed."); }} className="btn-ghost px-3 py-2 text-[11px] text-rose-300">REMOVE</button>
+                </div>
+              ) : (
+                <div className="grid sm:grid-cols-2 gap-3 mt-3">
+                  <div>
+                    <label className="lbl">LOCAL USERNAME</label>
+                    <input value={localUser} onChange={(e) => setLocalUser(e.target.value)} className="input text-xs" placeholder="username" autoComplete="off" />
+                  </div>
+                  <div>
+                    <label className="lbl">LOCAL PASSWORD (MIN 8 CHARS)</label>
+                    <input type="password" value={localPass} onChange={(e) => setLocalPass(e.target.value)} className="input text-xs" placeholder="••••••••" autoComplete="new-password" />
+                  </div>
+                  <button disabled={localUser.trim().length < 2 || localPass.length < 8} onClick={async () => { await setLocalCredentials(localUser, localPass); setLocalPass(""); setSbMsg("Local device password saved. Sign out to see the lock screen; sign back in with these credentials."); }} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2 justify-center disabled:opacity-40"><Lock size={12} /> SET LOCAL PASSWORD</button>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">The local gate locks this device only and cannot sync. Supabase (above) is the real account security.</p>
+            </div>
+            <div className="mt-5 pt-4 border-t border-line/60">
+              <div className="text-[10px] font-mono tracking-[0.3em] text-slate-400">SPENDING LIMITS (USD) — API COST CONTROL</div>
+              <div className="grid sm:grid-cols-2 gap-3 mt-3">
+                <div>
+                  <label className="lbl">DAILY LIMIT (0 = NO CAP)</label>
+                  <input type="number" min={0} step="0.5" value={settings.dailySpendLimitUsd || 0} onChange={(e) => setSettings({ ...settings, dailySpendLimitUsd: Number(e.target.value) || 0 })} className="input font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="lbl">MONTHLY LIMIT (0 = NO CAP)</label>
+                  <input type="number" min={0} step="1" value={settings.monthlySpendLimitUsd || 0} onChange={(e) => setSettings({ ...settings, monthlySpendLimitUsd: Number(e.target.value) || 0 })} className="input font-mono text-xs" />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-2">Stored now; enforced by the API/agent layers (Phase 4) — paid requests stop when a cap is reached.</p>
+            </div>
+            {sbMsg && <p className="text-xs text-slate-300 mt-4 leading-relaxed">{sbMsg}</p>}
+          </div>
+          <div className="panel p-5">
             <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-3">DATA MANAGEMENT</div>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), version: 1, trends, competitors, drafts, runs, settings }, null, 2))} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Download size={13} /> EXPORT BACKUP JSON</button>
+              <button onClick={() => downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup({ trends, competitors, drafts, runs, settings }), null, 2))} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Download size={13} /> EXPORT BACKUP JSON</button>
               <button onClick={() => downloadFile("x-growth-os-drafts.csv", draftsToCsv(drafts), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT DRAFTS CSV</button>
               <button onClick={() => fileRef.current?.click()} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Upload size={13} /> RESTORE BACKUP</button>
               <input ref={fileRef} type="file" accept="application/json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImport(f); e.target.value = ""; }} />

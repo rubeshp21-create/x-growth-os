@@ -80,6 +80,8 @@ export interface Draft {
   createdAt: string;
   runId?: string;
   provenance: DataProvenance;
+  /** Last local modification (ISO). Used for PC/Android sync conflict resolution. */
+  updatedAt?: string;
 }
 
 export type StageStatus = "PENDING" | "RUNNING" | "COMPLETED" | "PARTIALLY COMPLETED" | "FAILED" | "SKIPPED";
@@ -135,4 +137,41 @@ export interface AppSettings {
    *  reachable at `backendUrl`. Default true (undefined = true, for
    *  settings persisted before this field existed). */
   useRustEngine?: boolean;
+  // ---- Phase 1 (40-agent upgrade): owner auth + shared database ----
+  /** Supabase project URL, e.g. https://abcd.supabase.co. Stored only in
+   *  this browser's local settings — never committed, never in backups. */
+  supabaseUrl?: string;
+  /** Supabase anon (publishable) key. Public-safe by design (RLS protects
+   *  data), but still treated as configuration: excluded from backups. */
+  supabaseAnonKey?: string;
+  /** The single owner's login username (maps to `ownerEmail` in Supabase Auth). */
+  ownerUsername?: string;
+  /** Owner's Supabase Auth email. Supabase has no username field, so the
+   *  app maps username → this email server-side via the Auth API. */
+  ownerEmail?: string;
+  /** Local (offline/demo) gate credentials: only a salted SHA-256 hash of
+   *  the password is ever stored — never the plain password. Real security
+   *  requires Supabase; the local gate only locks casual access on-device. */
+  localUsername?: string;
+  localPasswordHash?: string;
+  localPasswordSalt?: string;
+  /** Optional automatic Supabase sync after each completed cycle (default off). */
+  autoSync?: boolean;
+  /** Spending caps in USD (0 = no cap). Paid API calls stop at the cap. */
+  dailySpendLimitUsd?: number;
+  monthlySpendLimitUsd?: number;
 }
+
+/** An authenticated single-owner session. Passwords are never stored. */
+export interface AuthSession {
+  mode: "supabase" | "local";
+  username: string;
+  email?: string;
+  userId?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  /** Epoch ms when the session expires (Supabase token expiry or local 7-day session). */
+  expiresAt: number;
+}
+
+export type SyncState = "local-only" | "idle" | "syncing" | "synced" | "error";
