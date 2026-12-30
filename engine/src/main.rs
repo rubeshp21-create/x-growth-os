@@ -12,6 +12,10 @@
 
 use std::process::ExitCode;
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use x_growth_os_engine::agents::{agent_registry, run_agents, AgentEvent, AgentRunInput};
 use x_growth_os_engine::pipeline::{run_pipeline, CancelToken, PipelineEvent};
 use x_growth_os_engine::server;
 use x_growth_os_engine::types::PipelineInput;
@@ -21,6 +25,7 @@ X GROWTH OS — Rust automation engine
 
 USAGE:
   x-growth-os-engine run [--input FILE] [--output FILE] [--fast] [--drafts N]
+  x-growth-os-engine agents [--list] [--input FILE] [--output FILE] [--fast] [--department N | --agent N]
   x-growth-os-engine serve [--host ADDR] [--port N]
   x-growth-os-engine --version | --help
 
@@ -38,8 +43,18 @@ SERVE OPTIONS:
   Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
 
+AGENTS OPTIONS:
+  --list          Print the 40-agent registry JSON and exit.
+  --department N  Run only department N (1=Research&Writing, 2=Replies&Engagement,
+                  3=Analytics&Strategy, 4=Money&Bot Team).
+  --agent N       Run only agent N (1-40).
+  Agents never send anything externally; the external_action agents only
+  queue pending approvals for the owner.
+
 EXAMPLES:
   cargo run --release -- run --fast --output data/latest-research.json
+  cargo run --release -- agents --list
+  cargo run --release -- agents --fast
   cargo run --release -- serve --port 8000
 ";
 
@@ -71,8 +86,9 @@ fn main() -> ExitCode {
 
     match args[0].as_str() {
         "run" => cmd_run(&args[1..]),
+        "agents" => cmd_agents(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
-        other => usage(&format!("unknown command '{other}' (expected 'run' or 'serve')")),
+        other => usage(&format!("unknown command '{other}' (expected 'run', 'agents' or 'serve')")),
     }
 }
 
@@ -147,6 +163,71 @@ fn cmd_run(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn cmd_agents(args: &[String]) -> ExitCode {
+    if has_flag(args, "--list") {
+        let reg = agent_registry();
+        match serde_json::to_string_pretty(&reg) {
+            Ok(j) => { println!("{j}"); return ExitCode::SUCCESS; }
+            Err(e) => usage(&format!("failed to serialize registry: {e}")),
+        }
+    }
+    let mut input: AgentRunInput = match flag_value(args, "--input") {
+        Some(path) => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => usage(&format!("cannot read --input {path}: {e}")),
+            };
+            match serde_json::from_str::<AgentRunInput>(&text) {
+                Ok(v) => v,
+                Err(e) => usage(&format!("invalid AgentRunInput JSON in {path}: {e}")),
+            }
+        }
+        None => AgentRunInput::default(),
+    };
+    if let Some(n) = flag_value(args, "--department") {
+        match n.parse::<u8>() {
+            Ok(v) if (1..=4).contains(&v) => { input.mode = Some("department".into()); input.department = Some(v); }
+            _ => usage(&format!("--department expects 1-4, got '{n}'")),
+        }
+    }
+    if let Some(n) = flag_value(args, "--agent") {
+        match n.parse::<u8>() {
+            Ok(v) if (1..=40).contains(&v) => { input.mode = Some("agent".into()); input.agent_id = Some(v); }
+            _ => usage(&format!("--agent expects 1-40, got '{n}'")),
+        }
+    }
+    if has_flag(args, "--fast") {
+        input.stage_delay_ms = Some(0);
+    }
+    if input.stage_delay_ms.is_none() {
+        input.stage_delay_ms = Some(120);
+    }
+    let job = run_agents(&input, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |event| match event {
+        AgentEvent::Started(a) => eprintln!("[{}] {} ... RUNNING", a.code, a.name),
+        AgentEvent::Finished(r) => eprintln!("[{}] {} -> {} | {}", r.code, r.name, r.status, r.detail),
+        AgentEvent::Completed(_) => {}
+    });
+    match flag_value(args, "--output") {
+        Some(path) => {
+            let json = match serde_json::to_string_pretty(&job) {
+                Ok(j) => j,
+                Err(e) => usage(&format!("failed to serialize job: {e}")),
+            };
+            match std::fs::write(&path, json) {
+                Ok(()) => { eprintln!("Agent job {} written to {path} (status {})", job.id, job.status); }
+                Err(e) => usage(&format!("cannot write --output {path}: {e}")),
+            }
+        }
+        None => {
+            match serde_json::to_string_pretty(&job) {
+                Ok(j) => println!("{j}"),
+                Err(e) => usage(&format!("failed to serialize job: {e}")),
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_serve(args: &[String]) -> ExitCode {

@@ -1,12 +1,15 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { ActivityItem, AppSettings, AuthSession, Competitor, Draft, ResearchRun, StageRecord, SyncState, Trend } from "./types";
+import type { ActivityItem, AgentDef, AgentJobRecord, AgentResultRecord, AppSettings, ApprovalItem, AuthSession, Competitor, Draft, ResearchRun, StageRecord, SyncState, Trend } from "./types";
 import { DEMO_COMPETITORS, DEMO_TRENDS, PIPELINE_STAGES } from "./data/demo";
 import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
 import { validateBackup } from "./lib/backup";
 import { hashLocalPassword, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
 import { syncDrafts, type SyncResult } from "./lib/sync";
+import { AGENTS } from "./agents/registry";
+import { runAgentsLocal, type AgentControl } from "./lib/agentRunner";
+import { cancelRustAgents, decideApprovalViaRust, fetchAgentRegistry, pauseRustAgents, resumeRustAgents, runAgentsViaRust } from "./lib/rustAgents";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   weights: { trendRelevance: 20, audienceRelevance: 20, originality: 15, timeliness: 15, discussionPotential: 10, brandAlignment: 12, evidenceQuality: 8 },
@@ -44,6 +47,13 @@ interface State {
   lastSync: string | null;
   session: AuthSession | null;
   syncStatus: SyncState;
+  agentRegistry: AgentDef[];
+  agentJobs: AgentJobRecord[];
+  approvals: ApprovalItem[];
+  agentResults: AgentResultRecord[];
+  agentsRunning: boolean;
+  agentsPaused: boolean;
+  currentAgentId: number | null;
   setEntered: (v: boolean) => void;
   setView: (v: string) => void;
   pushActivity: (message: string, kind?: ActivityItem["kind"]) => void;
@@ -66,11 +76,19 @@ interface State {
   setLocalCredentials: (username: string, password: string) => Promise<boolean>;
   clearLocalCredentials: () => void;
   syncNow: () => Promise<SyncResult>;
+  refreshAgentRegistry: () => Promise<void>;
+  runAgentWorkflow: (mode: "full" | "department" | "agent", target?: { department?: number; agentId?: number }) => Promise<void>;
+  pauseAgentRun: () => void;
+  resumeAgentRun: () => void;
+  cancelAgentRun: () => void;
+  decideApproval: (id: string, decision: "approve" | "reject") => void;
 }
 
 const now = () => new Date().toISOString();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let rustAbort: AbortController | null = null;
+let agentAbort: AbortController | null = null;
+let agentControl: AgentControl | null = null;
 
 export const useStore = create<State>()(
   persist(
@@ -92,6 +110,13 @@ export const useStore = create<State>()(
       lastSync: null,
       session: null,
       syncStatus: "idle",
+      agentRegistry: AGENTS,
+      agentJobs: [],
+      approvals: [],
+      agentResults: [],
+      agentsRunning: false,
+      agentsPaused: false,
+      currentAgentId: null,
 
       setEntered: (v) => set({ entered: v }),
       setView: (v) => set({ view: v, entered: true }),
@@ -227,6 +252,93 @@ export const useStore = create<State>()(
           s.pushActivity(`Supabase sync failed: ${error}`, "alert");
           return { ok: false, pushed: 0, pulled: 0, merged: 0, error } as SyncResult;
         }
+      },
+
+      // ---- 40-agent workflow (Phase 2/3): Rust when reachable, TS fallback otherwise ----
+      refreshAgentRegistry: async () => {
+        const settings = get().settings;
+        if (settings.useRustEngine === false) return;
+        const remote = await fetchAgentRegistry(settings.backendUrl).catch(() => null);
+        if (remote) set({ agentRegistry: remote });
+      },
+      runAgentWorkflow: async (mode, target) => {
+        if (get().agentsRunning) return; // duplicate-run protection
+        const settings = get().settings;
+        const delayMs = settings.reduceMotion ? 40 : 150;
+        set({ agentsRunning: true, agentsPaused: false, agentResults: [], currentAgentId: null });
+        const scope = mode === "full" ? "full 40-agent workflow" : mode === "department" ? `department ${target?.department}` : `agent ${target?.agentId}`;
+        get().pushActivity(`Agent workflow started (${scope}). Agents prepare work and approval drafts only — nothing is sent externally.`, "system");
+        const onStarted = (a: AgentDef) => set({ currentAgentId: a.id });
+        const onFinished = (r: AgentResultRecord) => set((st) => ({ currentAgentId: null, agentResults: [...st.agentResults.filter((x) => x.agentId !== r.agentId), r] }));
+        const finish = (job: AgentJobRecord) => {
+          set((st) => ({
+            agentsRunning: false, agentsPaused: false, currentAgentId: null,
+            agentResults: job.results,
+            agentJobs: [job, ...st.agentJobs].slice(0, 20),
+            approvals: [...job.approvals, ...st.approvals],
+            drafts: [...job.drafts.filter((d) => !st.drafts.some((x) => x.id === d.id)), ...st.drafts],
+          }));
+          get().pushActivity(`Agent workflow ${job.status.toLowerCase()}: ${job.results.filter((r) => r.status === "COMPLETED" || r.status === "PARTIALLY COMPLETED").length}/${job.results.length} agents produced results, ${job.drafts.length} drafts, ${job.approvals.length} approval(s) queued.`, job.status === "CANCELLED" ? "alert" : "success");
+          if (settings.autoSync) void get().syncNow();
+        };
+        const ctx = { trends: get().trends, competitors: get().competitors, voice: settings.voice, weights: settings.weights };
+        let usedRust = false;
+        if (settings.useRustEngine !== false) {
+          const reachable = await checkRustEngine(settings.backendUrl).catch(() => false);
+          if (reachable) {
+            usedRust = true;
+            try {
+              agentAbort = new AbortController();
+              const job = await runAgentsViaRust({
+                backendUrl: settings.backendUrl,
+                input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs },
+                signal: agentAbort.signal,
+                onStarted, onFinished,
+              });
+              agentAbort = null;
+              finish(job);
+              return;
+            } catch (e) {
+              agentAbort = null;
+              const aborted = agentControl?.cancelled || (e instanceof DOMException && e.name === "AbortError") || String(e).includes("abort");
+              if (aborted || get().agentResults.length > 0) {
+                set({ agentsRunning: false, agentsPaused: false, currentAgentId: null });
+                get().pushActivity("Agent workflow cancelled. Partial results preserved where received; the engine retains the server-side job and any queued approvals.", "alert");
+                return;
+              }
+              get().pushActivity(`Rust agent stream failed (${e instanceof Error ? e.message : String(e)}) — falling back to the built-in agent runner.`, "alert");
+            }
+          }
+        }
+        void usedRust;
+        agentControl = { cancelled: false, paused: false };
+        const job = await runAgentsLocal({ ctx, mode, department: target?.department, agentId: target?.agentId, control: agentControl, delayMs, onStarted, onFinished });
+        agentControl = null;
+        finish(job);
+      },
+      pauseAgentRun: () => {
+        if (agentControl) agentControl.paused = true;
+        set({ agentsPaused: true });
+        void pauseRustAgents(get().settings.backendUrl);
+        get().pushActivity("Agent workflow paused (takes effect between agents).", "info");
+      },
+      resumeAgentRun: () => {
+        if (agentControl) agentControl.paused = false;
+        set({ agentsPaused: false });
+        void resumeRustAgents(get().settings.backendUrl);
+        get().pushActivity("Agent workflow resumed.", "info");
+      },
+      cancelAgentRun: () => {
+        if (agentControl) agentControl.cancelled = true;
+        agentAbort?.abort();
+        void cancelRustAgents(get().settings.backendUrl);
+        set({ agentsPaused: false });
+        get().pushActivity("Agent workflow cancellation requested.", "alert");
+      },
+      decideApproval: (id, decision) => {
+        void decideApprovalViaRust(get().settings.backendUrl, id, decision);
+        set((st) => ({ approvals: st.approvals.map((a) => (a.id === id ? { ...a, status: decision === "approve" ? "approved" as const : "rejected" as const, decidedAt: now() } : a)) }));
+        get().pushActivity(decision === "approve" ? "Approval granted — item is ready for YOU to send manually. Nothing was sent automatically." : "Approval rejected — item will not be sent.", decision === "approve" ? "success" : "alert");
       },
 
       // ---- Entry point: delegate to the Rust engine when reachable ----
@@ -400,6 +512,6 @@ export const useStore = create<State>()(
         if (get().settings.autoSync) void get().syncNow();
       },
     }),
-    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync, session: s.session, syncStatus: s.syncStatus }) }
+    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync, session: s.session, syncStatus: s.syncStatus, approvals: s.approvals, agentJobs: s.agentJobs }) }
   )
 );

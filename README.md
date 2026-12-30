@@ -168,3 +168,26 @@ Branch: `feature/40-agent-upgrade` (production `main` is unchanged until you mer
 Full audit & phased plan: [`docs/AGENT_UPGRADE_AUDIT.md`](docs/AGENT_UPGRADE_AUDIT.md).
 Unconfigured installs keep working exactly as before (clearly labeled local
 demo mode); configuring Supabase turns on real login + sync.
+
+---
+
+## 40-Agent Upgrade — Phase 2/3: agents, control centre, approvals
+
+Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
+
+- **40 specialist agents** in 4 departments (Research & Writing, Replies &
+  Engagement, Analytics & Strategy, Money & Bot Team), defined once in the
+  Rust engine (`engine/src/agents.rs`) with a generated TypeScript mirror.
+- **Orchestration** — dependency-ordered runs (full workflow / department /
+  single agent) with duplicate-run protection, cooperative pause/resume/
+  cancel, per-agent failure isolation, and streaming progress over SSE.
+  Endpoints: `GET /agents`, `POST /agents/run`, `POST /agents/cancel|pause|resume`,
+  `GET /agents/jobs`. CLI: `x-growth-os-engine agents --list|--fast|--department N|--agent N`.
+- **Agent Control page** — start controls, per-agent run buttons, live
+  results log, and the **Owner Approval Queue**: replies, DMs, hiring
+  replies, follow changes, sponsorship pitches, and invoice reminders are
+  only *prepared* by agents; approving marks them ready for manual sending.
+  Nothing is ever sent automatically.
+- **Honest partials** — agents awaiting live APIs (X/RSS) report
+  `PARTIALLY COMPLETED` with provenance labels; unavailable metrics are
+  shown as unavailable, never invented. Details: [`docs/AGENTS.md`](docs/AGENTS.md).

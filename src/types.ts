@@ -175,3 +175,75 @@ export interface AuthSession {
 }
 
 export type SyncState = "local-only" | "idle" | "syncing" | "synced" | "error";
+
+// ---- Phase 2 (40-agent upgrade): specialist agents, jobs, approvals ----
+
+export type DepartmentName =
+  | "Research & Writing"
+  | "Replies & Engagement"
+  | "Analytics & Strategy"
+  | "Money & Bot Team";
+
+export interface AgentDef {
+  id: number;
+  code: string;
+  name: string;
+  department: DepartmentName;
+  departmentIndex: number; // 1..4
+  description: string;
+  inputs: string[];
+  outputs: string[];
+  dependsOn: number[];
+  /** True when this agent prepares an external action (reply, pitch,
+   *  invoice reminder, follow change…) that may only proceed after the
+   *  owner's explicit approval. Agents never send anything themselves. */
+  externalAction: boolean;
+}
+
+export type AgentResultStatus = "COMPLETED" | "PARTIALLY COMPLETED" | "FAILED" | "SKIPPED";
+
+export interface AgentResultRecord {
+  agentId: number;
+  code: string;
+  name: string;
+  department: DepartmentName;
+  status: AgentResultStatus;
+  detail: string;
+  startedAt: string;
+  completedAt?: string;
+  durationMs: number;
+  draftsGenerated: number;
+  approvalsCreated: number;
+  provenance: DataProvenance;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+export type ApprovalActionType =
+  | "publish_post" | "send_reply" | "send_dm" | "follow" | "unfollow"
+  | "sponsorship_pitch" | "invoice_reminder" | "financial_change" | "account_change";
+
+export interface ApprovalItem {
+  id: string;
+  agentId: number;
+  agentName: string;
+  actionType: ApprovalActionType;
+  title: string;
+  draftText: string;
+  status: ApprovalStatus;
+  createdAt: string;
+  decidedAt?: string;
+  provenance: DataProvenance;
+}
+
+export interface AgentJobRecord {
+  id: string;
+  mode: "full" | "department" | "agent";
+  scopeLabel: string;
+  status: "RUNNING" | "COMPLETED" | "PARTIALLY COMPLETED" | "FAILED" | "CANCELLED";
+  startedAt: string;
+  completedAt?: string;
+  results: AgentResultRecord[];
+  approvals: ApprovalItem[];
+  drafts: Draft[];
+  provenance: DataProvenance;
+}

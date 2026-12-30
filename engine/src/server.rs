@@ -14,6 +14,13 @@
 //!   POST /engine/score      -> { trend, weights?, brandKeywords? } -> ScoreBreakdown
 //!   POST /engine/generate   -> { trends?, voice?, weights?, count?, runId? } -> { drafts }
 //!   POST /engine/transform  -> { op, text, tone? } -> { text } | { count }
+//!   GET  /agents            -> the 40-agent registry
+//!   POST /agents/run        -> SSE stream of AgentEvents (full/department/single)
+//!   POST /agents/cancel|pause|resume -> cooperative job controls
+//!   GET  /agents/jobs       -> completed agent jobs (in-memory)
+//!   GET  /approvals         -> owner approval queue (newest first)
+//!   POST /approvals/decide  -> { id, decision: approve|reject } (owner action;
+//!                              approving never sends anything automatically)
 //!
 //! Auth: if `XGROWTH_API_TOKEN` is set, every route except `/health` requires
 //! header `X-Growth-OS-Token: <value>`. Local personal mode needs no token;
@@ -21,13 +28,14 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
 use crate::content::{change_tone, char_count, enforce_length, expand_draft, generate_drafts, improve_hook, shorten_draft, to_thread};
 use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
@@ -43,6 +51,11 @@ pub struct EngineState {
     cancel: CancelToken,
     runs: Mutex<Vec<ResearchRun>>,
     drafts: Mutex<Vec<Draft>>,
+    // Phase 2: agent jobs + approval queue + cooperative pause/cancel.
+    agent_cancel: CancelToken,
+    agent_paused: Arc<AtomicBool>,
+    jobs: Mutex<Vec<AgentJob>>,
+    approvals: Mutex<Vec<Approval>>,
     token: Option<String>,
     cors_origin: String,
 }
@@ -54,6 +67,10 @@ impl EngineState {
             cancel: CancelToken::new(),
             runs: Mutex::new(Vec::new()),
             drafts: Mutex::new(Vec::new()),
+            agent_cancel: CancelToken::new(),
+            agent_paused: Arc::new(AtomicBool::new(false)),
+            jobs: Mutex::new(Vec::new()),
+            approvals: Mutex::new(Vec::new()),
             token,
             cors_origin,
         }
@@ -238,7 +255,9 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "version": VERSION,
             "routes": ["/health", "/trends", "/competitors", "/runs", "/drafts",
                         "POST /runs/initiate (SSE)", "POST /runs/cancel",
-                        "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform"],
+                        "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform",
+                        "GET /agents", "POST /agents/run (SSE)", "POST /agents/cancel|pause|resume",
+                        "GET /agents/jobs", "GET /approvals", "POST /approvals/decide"],
         })),
         ("GET", "/trends") => json_response(&mut stream, state, 200, "OK", &json!({
             "source": "rust-demo-adapter",
@@ -271,6 +290,32 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
         ("POST", "/engine/score") => handle_score(&mut stream, state, &req),
         ("POST", "/engine/generate") => handle_generate(&mut stream, state, &req),
         ("POST", "/engine/transform") => handle_transform(&mut stream, state, &req),
+        ("GET", "/agents") => json_response(&mut stream, state, 200, "OK", &json!({
+            "count": 40,
+            "agents": serde_json::to_value(agent_registry()).unwrap_or(Value::Null),
+        })),
+        ("POST", "/agents/run") => handle_sse_agents(&mut stream, state, &req),
+        ("POST", "/agents/cancel") => {
+            state.agent_cancel.cancel();
+            json_response(&mut stream, state, 200, "OK", &json!({"cancelled": true}))
+        }
+        ("POST", "/agents/pause") => {
+            state.agent_paused.store(true, Ordering::SeqCst);
+            json_response(&mut stream, state, 200, "OK", &json!({"paused": true}))
+        }
+        ("POST", "/agents/resume") => {
+            state.agent_paused.store(false, Ordering::SeqCst);
+            json_response(&mut stream, state, 200, "OK", &json!({"paused": false}))
+        }
+        ("GET", "/agents/jobs") => {
+            let jobs = state.jobs.lock().unwrap();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*jobs).unwrap_or(Value::Null))
+        }
+        ("GET", "/approvals") => {
+            let approvals = state.approvals.lock().unwrap();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*approvals).unwrap_or(Value::Null))
+        }
+        ("POST", "/approvals/decide") => handle_decide(&mut stream, state, &req),
         _ => json_response(&mut stream, state, 404, "Not Found", &json!({"detail": "Route not found."})),
     }
 }
@@ -359,6 +404,85 @@ fn handle_sse_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Reques
     store_output(state, &out.run, &out.drafts);
     let _ = write_chunk(stream, b"0\r\n\r\n");
     stream.flush()
+}
+
+fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    // Shared duplicate-run guard with the 10-stage pipeline.
+    let _guard = match RunGuard::try_acquire(&state.running) {
+        Some(g) => g,
+        None => {
+            return json_response(stream, state, 409, "Conflict", &json!({
+                "detail": "A run is already in progress (duplicate-run protection)."
+            }))
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n{}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        cors_headers(state)
+    );
+    if stream.write_all(head.as_bytes()).is_err() {
+        return Ok(());
+    }
+    state.agent_cancel.reset();
+    state.agent_paused.store(false, Ordering::SeqCst);
+    let input: AgentRunInput = serde_json::from_value(req.body_json()).unwrap_or_default();
+    let mut send_ok = true;
+    let job = run_agents(&input, &state.agent_cancel, &state.agent_paused, &mut |event| {
+        if !send_ok {
+            state.agent_cancel.cancel();
+            return;
+        }
+        let payload: Value = match &event {
+            AgentEvent::Started(a) => json!({"type": "agent_started", "agent": a}),
+            AgentEvent::Finished(r) => json!({"type": "agent_finished", "result": &**r}),
+            AgentEvent::Completed(j) => json!({"type": "job_complete", "job": &**j}),
+        };
+        let line = format!("data: {}\n\n", payload);
+        send_ok = write_chunk(stream, line.as_bytes());
+    });
+    // Persist job + pending approvals + drafts in the in-memory store.
+    {
+        let new_approvals: Vec<Approval> = job.approvals.clone();
+        if let Ok(mut store) = state.approvals.lock() {
+            let mut all = new_approvals;
+            all.extend(store.drain(..));
+            *store = all;
+        }
+        if let Ok(mut jobs) = state.jobs.lock() {
+            jobs.insert(0, job.clone());
+            jobs.truncate(20);
+        }
+        if let Ok(mut store) = state.drafts.lock() {
+            let mut all: Vec<Draft> = job.drafts.clone();
+            all.extend(store.drain(..));
+            *store = all;
+        }
+    }
+    let _ = write_chunk(stream, b"0\r\n\r\n");
+    stream.flush()
+}
+
+fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let body = req.body_json();
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if id.is_empty() || !matches!(decision.as_str(), "approve" | "reject") {
+        return json_response(stream, state, 400, "Bad Request", &json!({"detail": "Expected { id, decision: approve|reject }."}));
+    }
+    let mut approvals = state.approvals.lock().unwrap();
+    match approvals.iter_mut().find(|a| a.id == id) {
+        Some(ap) => {
+            if ap.status != "pending" {
+                return json_response(stream, state, 409, "Conflict", &json!({"detail": "This approval was already decided.", "approval": ap}));
+            }
+            ap.status = if decision == "approve" { "approved" } else { "rejected" };
+            ap.decided_at = Some(now_iso());
+            let out = ap.clone();
+            drop(approvals);
+            json_response(stream, state, 200, "OK", &json!({"approval": out, "note": "Approval recorded. Nothing is sent automatically — the owner sends approved items manually."}))
+        }
+        None => json_response(stream, state, 404, "Not Found", &json!({"detail": "Approval not found."})),
+    }
 }
 
 fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {

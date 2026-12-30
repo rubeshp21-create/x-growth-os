@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart3, BrainCircuit, ClipboardList, Crosshair, Home, LayoutDashboard, Plug2, Radar,
-  Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut,
+  Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut, Bot,
 } from "lucide-react";
 import { useStore } from "./store";
 import Landing from "./components/Landing";
@@ -10,6 +10,7 @@ import LockScreen from "./components/LockScreen";
 import { authConfigured } from "./lib/supabase";
 import { Competitors, Content, DraftStudio, Overview, Radar as RadarPage } from "./pages/Pages";
 import { Analytics, History, Integrations, Settings, Strategy } from "./pages/Pages2";
+import { Agents } from "./pages/Agents";
 
 const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -21,6 +22,7 @@ const NAV = [
   { id: "strategy", label: "Growth Strategy", icon: Target },
   { id: "history", label: "Research History", icon: ClipboardList },
   { id: "integrations", label: "Integrations", icon: Plug2 },
+  { id: "agents", label: "Agent Control", icon: Bot },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
@@ -87,7 +89,7 @@ export default function App() {
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics
-    : view === "strategy" ? Strategy : view === "history" ? History : view === "integrations" ? Integrations : Settings;
+    : view === "strategy" ? Strategy : view === "history" ? History : view === "integrations" ? Integrations : view === "agents" ? Agents : Settings;
 
   return (
     <div className="min-h-screen bg-obsidian grid-bg">
