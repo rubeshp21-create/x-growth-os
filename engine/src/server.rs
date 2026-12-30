@@ -36,6 +36,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
+use crate::usage::UsageLedger;
 use crate::content::{change_tone, char_count, enforce_length, expand_draft, generate_drafts, improve_hook, shorten_draft, to_thread};
 use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
@@ -56,6 +57,7 @@ pub struct EngineState {
     agent_paused: Arc<AtomicBool>,
     jobs: Mutex<Vec<AgentJob>>,
     approvals: Mutex<Vec<Approval>>,
+    ledger: UsageLedger,
     token: Option<String>,
     cors_origin: String,
 }
@@ -71,6 +73,7 @@ impl EngineState {
             agent_paused: Arc::new(AtomicBool::new(false)),
             jobs: Mutex::new(Vec::new()),
             approvals: Mutex::new(Vec::new()),
+            ledger: UsageLedger::from_env(),
             token,
             cors_origin,
         }
@@ -100,6 +103,7 @@ pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) 
 struct Request {
     method: String,
     path: String,
+    query: Option<String>,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
@@ -145,7 +149,10 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut parts = first.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_path = parts.next().unwrap_or("/");
-    let path = raw_path.split('?').next().unwrap_or("/").to_string();
+    let (path, query) = match raw_path.split_once('?') {
+        Some((p, q)) => (p.to_string(), Some(q.to_string())),
+        None => (raw_path.to_string(), None),
+    };
 
     let mut headers = Vec::new();
     let mut content_length: usize = 0;
@@ -170,6 +177,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     Some(Request {
         method,
         path,
+        query,
         headers,
         body,
     })
@@ -246,7 +254,9 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "engine": "rust",
             "version": VERSION,
             "data_source": "demo",
-            "x_api_configured": false,
+            "x_api_configured": crate::xapi::is_configured(),
+            "ai_configured": crate::ai::is_configured(),
+            "agents": 40,
             "time": now_iso(),
         })),
         ("GET", "/") => json_response(&mut stream, state, 200, "OK", &json!({
@@ -257,13 +267,36 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
                         "POST /runs/initiate (SSE)", "POST /runs/cancel",
                         "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform",
                         "GET /agents", "POST /agents/run (SSE)", "POST /agents/cancel|pause|resume",
-                        "GET /agents/jobs", "GET /approvals", "POST /approvals/decide"],
+                        "GET /agents/jobs", "GET /approvals", "POST /approvals/decide",
+                        "GET /integrations", "GET /usage", "GET /news"],
         })),
-        ("GET", "/trends") => json_response(&mut stream, state, 200, "OK", &json!({
-            "source": "rust-demo-adapter",
-            "provenance": "DEMO DATA",
-            "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
-        })),
+        ("GET", "/trends") => {
+            if crate::xapi::is_configured() {
+                match crate::xapi::fetch_trends(&state.ledger, None) {
+                    Ok(items) => json_response(&mut stream, state, 200, "OK", &json!({
+                        "source": "x-api-live (official /2/trends/by/woeid)",
+                        "provenance": "ESTIMATED ANALYSIS",
+                        "live": true,
+                        "count": items.len(),
+                        "items": serde_json::to_value(&items).unwrap_or(Value::Null),
+                    })),
+                    Err(e) => json_response(&mut stream, state, 200, "OK", &json!({
+                        "source": "rust-demo-adapter (live fetch unavailable)",
+                        "provenance": "DEMO DATA",
+                        "live": false,
+                        "fallback_reason": e,
+                        "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
+                    })),
+                }
+            } else {
+                json_response(&mut stream, state, 200, "OK", &json!({
+                    "source": "rust-demo-adapter",
+                    "provenance": "DEMO DATA",
+                    "live": false,
+                    "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
+                }))
+            }
+        }
         ("GET", "/competitors") => json_response(&mut stream, state, 200, "OK", &json!({
             "source": "rust-demo-adapter",
             "provenance": "DEMO DATA",
@@ -273,6 +306,33 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "available": false,
             "reason": "X API not configured (DATA_SOURCE=demo). Metrics are never fabricated.",
         })),
+        ("GET", "/integrations") => {
+            let (daily, monthly) = state.ledger.caps();
+            let ai_cfg = crate::ai::config_from_env();
+            json_response(&mut stream, state, 200, "OK", &json!({
+                "x_api": {"configured": crate::xapi::is_configured(), "source": "official X API v2 (api.x.com)", "token_env": "X_BEARER_TOKEN"},
+                "rss": {"configured": crate::rss::feeds_explicitly_configured(), "effectiveFeeds": crate::rss::effective_feeds().len(), "env": "XGROWTH_RSS_FEEDS"},
+                "ai": {"configured": ai_cfg.is_some(), "model": ai_cfg.as_ref().map(|c| c.model.clone()), "env": "AI_API_KEY"},
+                "caps": {"dailySpendUsd": daily, "monthlySpendUsd": monthly},
+                "note": "Configuration booleans only — no secret values are ever returned.",
+            }))
+        }
+        ("GET", "/usage") => {
+            let summary = state.ledger.summary();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&summary).unwrap_or(Value::Null))
+        }
+        ("GET", "/news") => {
+            let limit: usize = req.query.as_deref()
+                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("limit=")))
+                .and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 50);
+            match crate::rss::fetch_news(&state.ledger, None, limit) {
+                Ok(items) => json_response(&mut stream, state, 200, "OK", &json!({
+                    "source": "rss-live", "provenance": "VERIFIED DATA", "count": items.len(),
+                    "items": serde_json::to_value(&items).unwrap_or(Value::Null),
+                })),
+                Err(e) => json_response(&mut stream, state, 502, "Bad Gateway", &json!({"error": e})),
+            }
+        }
         ("GET", "/runs") => {
             let runs = state.runs.lock().unwrap();
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*runs).unwrap_or(Value::Null))
@@ -426,8 +486,15 @@ fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Req
     state.agent_cancel.reset();
     state.agent_paused.store(false, Ordering::SeqCst);
     let input: AgentRunInput = serde_json::from_value(req.body_json()).unwrap_or_default();
+    if let (Some(d), Some(m)) = (input.daily_spend_limit_usd, input.monthly_spend_limit_usd) {
+        state.ledger.tighten_caps(d, m);
+    } else if let Some(d) = input.daily_spend_limit_usd {
+        state.ledger.tighten_caps(d, 0.0);
+    } else if let Some(m) = input.monthly_spend_limit_usd {
+        state.ledger.tighten_caps(0.0, m);
+    }
     let mut send_ok = true;
-    let job = run_agents(&input, &state.agent_cancel, &state.agent_paused, &mut |event| {
+    let job = run_agents(&input, &state.agent_cancel, &state.agent_paused, &state.ledger, &mut |event| {
         if !send_ok {
             state.agent_cancel.cancel();
             return;

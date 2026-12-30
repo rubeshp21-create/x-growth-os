@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use x_growth_os_engine::agents::{agent_registry, run_agents, AgentEvent, AgentRunInput};
+use x_growth_os_engine::usage::UsageLedger;
 use x_growth_os_engine::pipeline::{run_pipeline, CancelToken, PipelineEvent};
 use x_growth_os_engine::server;
 use x_growth_os_engine::types::PipelineInput;
@@ -204,11 +205,16 @@ fn cmd_agents(args: &[String]) -> ExitCode {
     if input.stage_delay_ms.is_none() {
         input.stage_delay_ms = Some(120);
     }
-    let job = run_agents(&input, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |event| match event {
+    let ledger = UsageLedger::from_env();
+    let job = run_agents(&input, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &ledger, &mut |event| match event {
         AgentEvent::Started(a) => eprintln!("[{}] {} ... RUNNING", a.code, a.name),
         AgentEvent::Finished(r) => eprintln!("[{}] {} -> {} | {}", r.code, r.name, r.status, r.detail),
         AgentEvent::Completed(_) => {}
     });
+    {
+        let u = ledger.summary();
+        eprintln!("Usage: today ${:.4} · month ${:.4} · entries {} (daily cap ${} · monthly cap ${})", u.today_usd, u.month_usd, u.entries, u.daily_cap_usd, u.monthly_cap_usd);
+    }
     match flag_value(args, "--output") {
         Some(path) => {
             let json = match serde_json::to_string_pretty(&job) {

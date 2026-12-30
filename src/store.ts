@@ -291,7 +291,7 @@ export const useStore = create<State>()(
               agentAbort = new AbortController();
               const job = await runAgentsViaRust({
                 backendUrl: settings.backendUrl,
-                input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs },
+                input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs, dailySpendLimitUsd: settings.dailySpendLimitUsd || 0, monthlySpendLimitUsd: settings.monthlySpendLimitUsd || 0 },
                 signal: agentAbort.signal,
                 onStarted, onFinished,
               });

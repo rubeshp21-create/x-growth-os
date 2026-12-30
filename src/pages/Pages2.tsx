@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Ban, Database, Download, KeyRound, Lock, Plug, RefreshCw, RotateCcw, ShieldCheck, Trash2, TrendingUp, Upload } from "lucide-react";
 import { useStore, DEFAULT_SETTINGS } from "../store";
@@ -7,6 +7,7 @@ import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv } from "../lib/engine";
 import { buildBackup } from "../lib/backup";
 import { supabaseConfig, testSupabaseConnection } from "../lib/supabase";
+import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import type { Weights } from "../types";
 
 const fade = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
@@ -167,6 +168,13 @@ export function Integrations() {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [sbResult, setSbResult] = useState<string | null>(null);
+  const [integ, setInteg] = useState<IntegrationsStatus | null>(null);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const refreshApis = async () => {
+    const [i, u] = await Promise.all([fetchIntegrations(settings.backendUrl), fetchUsage(settings.backendUrl)]);
+    setInteg(i); setUsage(u);
+  };
+  useEffect(() => { void refreshApis(); }, []);
   const testSupabase = async () => {
     const cfg = supabaseConfig(settings);
     if (!cfg) { setSbResult("Supabase is not configured yet. Set the Project URL + anon key in Settings → Owner Authentication & Sync (guide: supabase/README.md)."); return; }
@@ -204,7 +212,7 @@ export function Integrations() {
         <div className="panel p-5">
           <div className="flex items-center gap-2 font-display tracking-widest text-sm"><Plug size={16} className="text-cyan-300" /> X API CONNECTION</div>
           <div className="mt-3 space-y-2 text-sm">
-            <div className="flex justify-between"><span className="text-slate-400">Status</span><span className="text-amber-300 font-mono text-xs">NOT CONFIGURED — DEMO MODE</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Status</span><span className={`font-mono text-xs ${integ?.xApi.configured ? "text-emerald-300" : "text-amber-300"}`}>{integ ? (integ.xApi.configured ? "CONFIGURED — LIVE (OFFICIAL X API)" : "NOT CONFIGURED — DEMO MODE") : "ENGINE STATUS UNKNOWN (not reachable)"}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Last successful sync</span><span className="font-mono text-xs">{fmtDate(lastSync)}</span></div>
             <div className="flex justify-between"><span className="text-slate-400">Adapter</span><span className="font-mono text-xs text-cyan-200">Rust demo adapters → live sources (same engine interface)</span></div>
           </div>
@@ -247,6 +255,29 @@ export function Integrations() {
           </div>
           {sbResult && <p className="text-xs text-slate-300 mt-3 leading-relaxed">{sbResult}</p>}
           <p className="text-[11px] text-slate-500 mt-4 leading-relaxed">Only the publishable anon key ever reaches this frontend; Row Level Security in PostgreSQL enforces owner-only access on every table. Passwords are verified by Supabase Auth over HTTPS and are never stored by the app. Setup steps: <span className="font-mono text-slate-300">supabase/README.md</span>.</p>
+        </div>
+        <div className="panel p-5">
+          <div className="flex items-center gap-2 font-display tracking-widest text-sm"><Database size={16} className="text-cyan-300" /> API USAGE & SPEND CAPS</div>
+          <div className="mt-3 space-y-2 text-sm">
+            <div className="flex justify-between"><span className="text-slate-400">Today</span><span className="font-mono text-xs text-slate-200">${usage ? usage.todayUsd.toFixed(4) : "—"}{usage && usage.dailyCapUsd > 0 ? ` / $${usage.dailyCapUsd} cap` : ""}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">This month</span><span className="font-mono text-xs text-slate-200">${usage ? usage.monthUsd.toFixed(4) : "—"}{usage && usage.monthlyCapUsd > 0 ? ` / $${usage.monthlyCapUsd} cap` : ""}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">Paid calls recorded</span><span className="font-mono text-xs text-cyan-200">{usage ? usage.entries : "—"}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">RSS feeds (effective)</span><span className="font-mono text-xs text-cyan-200">{integ ? `${integ.rss.effectiveFeeds}${integ.rss.configured ? " (custom)" : " (defaults)"}` : "—"}</span></div>
+            <div className="flex justify-between"><span className="text-slate-400">AI provider</span><span className="font-mono text-xs text-cyan-200">{integ ? (integ.ai.configured ? `configured (${integ.ai.model || "model"})` : "not configured — deterministic fallback") : "—"}</span></div>
+          </div>
+          {usage && usage.byProvider.length > 0 && (
+            <div className="mt-3 space-y-1">
+              {usage.byProvider.map((b) => (
+                <div key={b.provider} className="flex justify-between text-[11px] font-mono text-slate-400"><span>{b.provider} · {b.calls} calls · {b.units} units</span><span className="text-slate-200">${b.costUsd.toFixed(4)}</span></div>
+              ))}
+            </div>
+          )}
+          {usage && (usage.cappedToday || usage.cappedMonth) && (
+            <div className="mt-3 p-3 border border-rose-400/40 bg-rose-500/10 text-xs text-rose-200 leading-relaxed">Spend cap reached — the engine now skips paid API calls and falls back to demo/deterministic data automatically.</div>
+          )}
+          {!usage && <p className="text-[11px] text-slate-500 mt-3">Usage is reported by the Rust engine. Start it locally (MODE A) to see live numbers; demo/static mode records $0.</p>}
+          <button onClick={() => void refreshApis()} className="btn-ghost px-4 py-2.5 text-[11px] mt-4 flex items-center gap-2"><RefreshCw size={12} /> REFRESH STATUS & USAGE</button>
+          <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">Caps set in Settings are sent with agent runs and enforced by the engine before any paid request (X post reads $0.005 · user reads $0.010). Env <span className="font-mono text-slate-300">XGROWTH_DAILY_SPEND_USD / XGROWTH_MONTHLY_SPEND_USD</span> can set a hard ceiling. Tokens never leave the engine process.</p>
         </div>
         <div className="panel p-5 lg:col-span-2">
           <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-2">EXECUTION MODES</div>
@@ -391,7 +422,7 @@ export function Settings() {
                   <input type="number" min={0} step="1" value={settings.monthlySpendLimitUsd || 0} onChange={(e) => setSettings({ ...settings, monthlySpendLimitUsd: Number(e.target.value) || 0 })} className="input font-mono text-xs" />
                 </div>
               </div>
-              <p className="text-[11px] text-slate-500 mt-2">Stored now; enforced by the API/agent layers (Phase 4) — paid requests stop when a cap is reached.</p>
+              <p className="text-[11px] text-slate-500 mt-2">Sent with agent runs to the Rust engine, which enforces them before any paid API call (Phase 4). Env XGROWTH_DAILY_SPEND_USD / XGROWTH_MONTHLY_SPEND_USD can set a hard ceiling.</p>
             </div>
             {sbMsg && <p className="text-xs text-slate-300 mt-4 leading-relaxed">{sbMsg}</p>}
           </div>

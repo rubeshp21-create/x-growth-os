@@ -29,6 +29,7 @@ use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::CancelToken;
 use crate::scoring::score_trend;
 use crate::types::{Competitor, DataProvenance, Draft, Trend, TrendCategory, VoiceConfig, Weights};
+use crate::usage::UsageLedger;
 use crate::util::{now_iso, uid};
 
 // ------------------------------------------------------------------- registry
@@ -308,6 +309,9 @@ pub struct AgentRunInput {
     pub voice: Option<VoiceConfig>,
     pub weights: Option<Weights>,
     pub stage_delay_ms: Option<u64>,
+    /// Optional spend caps from the UI Settings (USD; tightened against env caps).
+    pub daily_spend_limit_usd: Option<f64>,
+    pub monthly_spend_limit_usd: Option<f64>,
 }
 
 impl AgentRunInput {
@@ -352,23 +356,39 @@ struct Ctx {
     weights: Weights,
     scored_topics: Vec<String>, // trend topics, best first
     provenance: String,
+    ledger: UsageLedger,
+    live_note: String,
 }
 
 impl Ctx {
-    fn new(input: &AgentRunInput) -> Self {
-        let trends = input.trends.clone().unwrap_or_else(demo_trends);
+    fn new(input: &AgentRunInput, ledger: &UsageLedger) -> Self {
+        let input_trends = input.trends.clone().unwrap_or_default();
+        let input_is_demo = !input_trends.is_empty() && input_trends.iter().all(|t| matches!(t.provenance, DataProvenance::DemoData));
+        let (trends, live_note, live_trends) = if crate::xapi::is_configured() && (input_trends.is_empty() || input_is_demo) {
+            match crate::xapi::fetch_trends(ledger, None) {
+                Ok(t) if !t.is_empty() => (t, "Live trends fetched from the official X API (cached 15 min; cost recorded in /usage).".to_string(), true),
+                Ok(_) => (demo_trends(), "X API returned no trends — demo fallback.".to_string(), false),
+                Err(e) => (demo_trends(), format!("Live X fetch unavailable: {e}"), false),
+            }
+        } else if input_trends.is_empty() {
+            (demo_trends(), "Demo adapters (no X_BEARER_TOKEN configured).".to_string(), false)
+        } else {
+            (input_trends, "Stored trends supplied by the caller.".to_string(), false)
+        };
         let competitors = input.competitors.clone().unwrap_or_else(demo_competitors);
         let voice = input.voice.clone().unwrap_or_default();
         let weights = input.weights.clone().unwrap_or_default();
         let mut scored: Vec<(&Trend, i64)> = trends.iter().map(|t| (t, score_trend(t, &weights, &[]).total)).collect();
         scored.sort_by(|a, b| b.1.cmp(&a.1));
         let scored_topics: Vec<String> = scored.iter().map(|(t, _)| t.topic.clone()).collect();
-        let provenance = if !trends.is_empty() && trends.iter().all(|t| matches!(t.provenance, DataProvenance::DemoData)) {
+        let provenance = if live_trends {
+            "ESTIMATED ANALYSIS".to_string()
+        } else if !trends.is_empty() && trends.iter().all(|t| matches!(t.provenance, DataProvenance::DemoData)) {
             "DEMO DATA".to_string()
         } else {
             "ESTIMATED ANALYSIS".to_string()
         };
-        Self { trends, competitors, voice, weights, scored_topics, provenance }
+        Self { trends, competitors, voice, weights, scored_topics, provenance, ledger: ledger.clone(), live_note }
     }
     fn top_topic(&self) -> &str {
         self.scored_topics.first().map(|s| s.as_str()).unwrap_or("your niche")
@@ -427,8 +447,17 @@ fn execute_agent(def: &AgentDef, ctx: &Ctx, job_id: &str, drafts: &mut Vec<Draft
             cats.dedup();
             ("COMPLETED".into(), format!("Mapped {n_trends} stored trend records across {} categories; strongest signal: “{top}”. Pillars: {}.", cats.len(), ctx.voice.pillars.join(", ")), 0)
         }
-        2 => ("PARTIALLY COMPLETED".into(), format!("News intake prepared from labeled demo set ({n_trends} items){demo_note} No live feeds are polled until Phase 4."), 0),
-        3 => ("PARTIALLY COMPLETED".into(), format!("Ranked {n_trends} trends by the transparent scoring model; top: “{top}”{demo_note}"), 0),
+        2 => {
+            if crate::rss::feeds_explicitly_configured() {
+                match crate::rss::fetch_news(&ctx.ledger, Some(2), 12) {
+                    Ok(items) => ("COMPLETED".into(), format!("Fetched {} fresh headlines from configured RSS feeds (feed items are VERIFIED DATA; open links for full text).", items.len()), 0),
+                    Err(e) => ("PARTIALLY COMPLETED".into(), format!("RSS fetch failed ({e}); demo news set used."), 0),
+                }
+            } else {
+                ("PARTIALLY COMPLETED".into(), format!("News intake prepared from labeled demo set ({n_trends} items){demo_note} Set XGROWTH_RSS_FEEDS to enable live feeds."), 0)
+            }
+        }
+        3 => ("PARTIALLY COMPLETED".into(), format!("Ranked {n_trends} trends by the transparent scoring model; top: “{top}”. {}", ctx.live_note), 0),
         4 => ("PARTIALLY COMPLETED".into(), format!("Reviewed {n_comp} public competitor profiles (stored/demo){demo_note}"), 0),
         5 => {
             let gaps: usize = ctx.competitors.iter().map(|c| c.gaps.len()).sum();
@@ -437,8 +466,9 @@ fn execute_agent(def: &AgentDef, ctx: &Ctx, job_id: &str, drafts: &mut Vec<Draft
         6 => ("COMPLETED".into(), format!("Generated ranked ideas from the top {n_trends} trends and gaps; lead idea targets “{top}”."), 0),
         7 => {
             let tmp = ctx.temp_drafts(1, job_id);
-            let hook = tmp.first().map(|d| improve_hook(&d.text)).unwrap_or_else(|| "Strong topic, clear stakes.".into());
-            ("COMPLETED".into(), format!("Hook lab refined the lead hook ({} chars): “{hook}”", char_count(&hook)), 0)
+            let fallback = tmp.first().map(|d| improve_hook(&d.text)).unwrap_or_else(|| "Strong topic, clear stakes.".into());
+            let (hook, used_ai) = crate::ai::maybe_hook(&ctx.ledger, Some(7), top, &fallback);
+            ("COMPLETED".into(), format!("Hook lab refined the lead hook ({} chars): “{hook}”{}", char_count(&hook), if used_ai { " (AI-drafted; deterministic fallback available)" } else { "" }), 0)
         }
         8 => {
             let made = ctx.temp_drafts(6, job_id);
@@ -455,7 +485,17 @@ fn execute_agent(def: &AgentDef, ctx: &Ctx, job_id: &str, drafts: &mut Vec<Draft
             let thread = tmp.first().map(|d| to_thread(&d.text)).unwrap_or_default();
             ("COMPLETED".into(), format!("Thread assembled from the lead draft ({} chars total across parts).", char_count(&thread)), 0)
         }
-        11 => ("PARTIALLY COMPLETED".into(), format!("Reply candidates prepared from {n_trends} trend conversations{}. Live mention search lands in Phase 4.", demo_note), 0),
+        11 => {
+            if crate::xapi::is_configured() {
+                let q: String = top.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+                match crate::xapi::fetch_recent_search(&ctx.ledger, Some(11), &q, 10) {
+                    Ok(hits) => ("COMPLETED".into(), format!("Found {} recent public posts matching “{q}” via official X search — reply candidates for Reply Scout (nothing sent).", hits.len()), 0),
+                    Err(e) => ("PARTIALLY COMPLETED".into(), format!("Live reply search unavailable ({e}); demo candidates used."), 0),
+                }
+            } else {
+                ("PARTIALLY COMPLETED".into(), format!("Reply candidates prepared from {n_trends} trend conversations{}. Live search activates with X_BEARER_TOKEN.", demo_note), 0)
+            }
+        }
         12 => {
             push_approval(approvals, ctx, def, "send_reply", format!("Reply draft — “{top}” conversation"),
                 format!("Building on this — the part most teams miss about {top} is treating it as a one-off spike instead of a repeatable system. Curious how you're seeing it."));
@@ -516,7 +556,10 @@ fn execute_agent(def: &AgentDef, ctx: &Ctx, job_id: &str, drafts: &mut Vec<Draft
         37 => ("COMPLETED".into(), "Rate-card template prepared (single post / thread / integration). Rates are owner-defined — none were invented.".into(), 0),
         38 => ("COMPLETED".into(), format!("Briefing: {} completed, {} partial, {} failed · {} drafts · {} approvals awaiting you. Nothing external was sent.", stats.completed, stats.partial, stats.failed, stats.drafts, stats.approvals), 0),
         39 => ("COMPLETED".into(), "Documentation checklist updated: registry, run instructions, and approval rules reviewed for this run.".into(), 0),
-        40 => ("COMPLETED".into(), format!("Usage report: {} agents executed in demo mode — paid API spend $0.00 (no paid calls made). Caps: see Settings.", stats.completed + stats.partial + stats.failed), 0),
+        40 => {
+            let u = ctx.ledger.summary();
+            ("COMPLETED".into(), format!("Usage report: {} agents executed · API spend today ${:.4} / month ${:.4} across {} calls (caps: daily ${} · monthly ${}{}). Demo-mode calls cost $0.", stats.completed + stats.partial + stats.failed, u.today_usd, u.month_usd, u.entries, u.daily_cap_usd, u.monthly_cap_usd, if u.capped_today || u.capped_month { " — CAP REACHED: paid calls now fall back to demo/deterministic" } else { "" }), 0)
+        }
         _ => ("SKIPPED".into(), "No handler registered.".into(), 0),
     }
 }
@@ -529,9 +572,10 @@ pub fn run_agents(
     input: &AgentRunInput,
     cancel: &CancelToken,
     paused: &Arc<AtomicBool>,
+    ledger: &UsageLedger,
     on_event: &mut dyn FnMut(AgentEvent),
 ) -> AgentJob {
-    let ctx = Ctx::new(input);
+    let ctx = Ctx::new(input, ledger);
     let defs = input.select();
     let job_id = uid("job");
     let started_at = now_iso();
@@ -723,7 +767,7 @@ mod tests {
 
     #[test]
     fn full_run_executes_40_in_order_with_pending_approvals_only() {
-        let job = run_agents(&fast_input("full"), &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |_| {});
+        let job = run_agents(&fast_input("full"), &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &UsageLedger::new(0.0, 0.0), &mut |_| {});
         assert_eq!(job.results.len(), 40);
         let ids: Vec<u8> = job.results.iter().map(|r| r.agent_id).collect();
         assert_eq!(ids, (1..=40).collect::<Vec<u8>>());
@@ -736,12 +780,12 @@ mod tests {
 
     #[test]
     fn department_and_single_agent_scopes() {
-        let dept = run_agents(&AgentRunInput { mode: Some("department".into()), department: Some(4), stage_delay_ms: Some(0), ..Default::default() }, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |_| {});
+        let dept = run_agents(&AgentRunInput { mode: Some("department".into()), department: Some(4), stage_delay_ms: Some(0), ..Default::default() }, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &UsageLedger::new(0.0, 0.0), &mut |_| {});
         assert_eq!(dept.results.len(), 10);
         assert!(dept.results.iter().all(|r| r.agent_id >= 31));
         assert_eq!(dept.approvals.len(), 2, "pitch + invoice drafts in Money dept");
 
-        let one = run_agents(&AgentRunInput { mode: Some("agent".into()), agent_id: Some(33), stage_delay_ms: Some(0), ..Default::default() }, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |_| {});
+        let one = run_agents(&AgentRunInput { mode: Some("agent".into()), agent_id: Some(33), stage_delay_ms: Some(0), ..Default::default() }, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &UsageLedger::new(0.0, 0.0), &mut |_| {});
         assert_eq!(one.results.len(), 1);
         assert_eq!(one.approvals.len(), 1);
         assert_eq!(one.approvals[0].action_type, "sponsorship_pitch");
@@ -751,7 +795,7 @@ mod tests {
     fn cancel_skips_remaining_agents() {
         let token = CancelToken::new();
         token.cancel();
-        let job = run_agents(&fast_input("full"), &token, &Arc::new(AtomicBool::new(false)), &mut |_| {});
+        let job = run_agents(&fast_input("full"), &token, &Arc::new(AtomicBool::new(false)), &UsageLedger::new(0.0, 0.0), &mut |_| {});
         assert_eq!(job.status, "CANCELLED");
         assert!(job.results.iter().all(|r| r.status == "SKIPPED"));
         assert!(job.drafts.is_empty() && job.approvals.is_empty());
@@ -759,7 +803,7 @@ mod tests {
 
     #[test]
     fn partial_agents_are_honest_about_missing_live_sources() {
-        let job = run_agents(&fast_input("full"), &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &mut |_| {});
+        let job = run_agents(&fast_input("full"), &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &UsageLedger::new(0.0, 0.0), &mut |_| {});
         for id in [2u8, 3, 21, 23, 36] {
             let r = job.results.iter().find(|r| r.agent_id == id).unwrap();
             assert_eq!(r.status, "PARTIALLY COMPLETED", "agent {id} must not over-claim");

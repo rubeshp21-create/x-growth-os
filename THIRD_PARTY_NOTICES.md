@@ -26,6 +26,9 @@ texts ship with each package in `node_modules/` / the Cargo registry cache.
 |---|---|
 | serde | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
+| minreq (Phase 4 HTTP client) | MIT |
+| rustls + ring (TLS via minreq) | MIT OR Apache-2.0 / Apache-2.0 |
+| webpki-roots (CA bundle) | MPL-2.0 |
 
 ## Services used at runtime (not bundled code)
 

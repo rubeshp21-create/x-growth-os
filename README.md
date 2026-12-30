@@ -191,3 +191,26 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
 - **Honest partials** — agents awaiting live APIs (X/RSS) report
   `PARTIALLY COMPLETED` with provenance labels; unavailable metrics are
   shown as unavailable, never invented. Details: [`docs/AGENTS.md`](docs/AGENTS.md).
+
+---
+
+## 40-Agent Upgrade — Phase 4: verified APIs & cost controls
+
+- **Official X API v2** in the Rust engine (`engine/src/xapi.rs`): trends,
+  recent search, user lookup. Bearer token from `X_BEARER_TOKEN` env only —
+  never in frontend builds; `/health` and `/integrations` report booleans
+  only. Agents use live data automatically when configured and fall back to
+  labeled demo data on any failure. Live trends are `ESTIMATED ANALYSIS`.
+- **RSS/news** (`engine/src/rss.rs`): configured feeds via
+  `XGROWTH_RSS_FEEDS` (defaults for `GET /news`), 30-min cache, feed items
+  labeled `VERIFIED DATA`. News Radar completes for real when feeds are set.
+- **AI provider interface** (`engine/src/ai.rs`): optional OpenAI-compatible
+  completions for Hook Lab; unset = deterministic templates (no paid
+  dependency required, ever).
+- **Spend caps enforced pre-flight** (`engine/src/usage.rs`): every paid
+  call checks the usage ledger before any network traffic; at the cap the
+  call is skipped ($0 spent) and demo/deterministic fallback is used.
+  `GET /usage` + the Integrations page show today/month spend, caps, and
+  per-provider totals. UI caps tighten against env ceilings
+  (`XGROWTH_DAILY_SPEND_USD` / `XGROWTH_MONTHLY_SPEND_USD`).
+- Setup & pricing details: [`docs/APIS.md`](docs/APIS.md), template: [`.env.example`](.env.example).

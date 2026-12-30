@@ -119,3 +119,40 @@ export async function runAgentsViaRust(args: {
   if (!completed) throw new Error("Rust engine stream ended without a completion event.");
   return completed;
 }
+
+export interface UsageSummary {
+  todayUsd: number;
+  monthUsd: number;
+  totalUsd: number;
+  entries: number;
+  dailyCapUsd: number;
+  monthlyCapUsd: number;
+  cappedToday: boolean;
+  cappedMonth: boolean;
+  byProvider: { provider: string; units: number; costUsd: number; calls: number }[];
+  generatedAt: string;
+}
+
+export interface IntegrationsStatus {
+  xApi: { configured: boolean; source: string; tokenEnv: string };
+  rss: { configured: boolean; effectiveFeeds: number; env: string };
+  ai: { configured: boolean; model: string | null; env: string };
+  caps: { dailySpendUsd: number; monthlySpendUsd: number };
+  note?: string;
+}
+
+async function fetchJson<T>(backendUrl: string, path: string, timeoutMs = 3000): Promise<T | null> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(`${trimSlash(backendUrl)}${path}`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export const fetchUsage = (backendUrl: string) => fetchJson<UsageSummary>(backendUrl, "/usage");
+export const fetchIntegrations = (backendUrl: string) => fetchJson<IntegrationsStatus>(backendUrl, "/integrations");
