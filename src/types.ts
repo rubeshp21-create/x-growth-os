@@ -9,6 +9,8 @@ export interface Trend {
   source: string;
   sourceUrl: string;
   discoveredAt: string;
+  /** Last local modification (ISO) for sync conflict resolution. */
+  updatedAt?: string;
   keywords: string[];
   velocity: number; // 0-100 conversation velocity (demo)
   maturity: number; // 0-100
@@ -56,6 +58,7 @@ export interface Competitor {
   differentiation: string[];
   provenance: DataProvenance;
   addedAt: string;
+  updatedAt?: string;
 }
 
 export type DraftStatus = "draft" | "approved" | "archived" | "saved";
@@ -160,6 +163,8 @@ export interface AppSettings {
   /** Spending caps in USD (0 = no cap). Paid API calls stop at the cap. */
   dailySpendLimitUsd?: number;
   monthlySpendLimitUsd?: number;
+  /** Last settings change (ISO) — settings sync last-write-wins clock. */
+  updatedAt?: string;
 }
 
 /** An authenticated single-owner session. Passwords are never stored. */

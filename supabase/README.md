@@ -20,6 +20,8 @@ to that user's email.
    `migrations/0001_initial_schema.sql` → **Run**.
    It creates all tables, enables RLS owner-only policies, indexes, and
    records schema version 1. Safe to re-run.
+   Then run `migrations/0002_settings_table.sql` the same way (Phase 5:
+   settings sync; existing projects from Phase 1 only need this second file).
 4. Go to **Authentication → Users → Add user**:
    - Email: the owner's real email (this is what Supabase logs in with)
    - Password: a strong unique password; tick **Auto Confirm User**

@@ -6,7 +6,7 @@ import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
 import { validateBackup } from "./lib/backup";
 import { hashLocalPassword, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
-import { syncDrafts, type SyncResult } from "./lib/sync";
+import { syncAll, type SyncResult } from "./lib/sync";
 import { AGENTS } from "./agents/registry";
 import { runAgentsLocal, type AgentControl } from "./lib/agentRunner";
 import { cancelRustAgents, decideApprovalViaRust, fetchAgentRegistry, pauseRustAgents, resumeRustAgents, runAgentsViaRust } from "./lib/rustAgents";
@@ -122,15 +122,15 @@ export const useStore = create<State>()(
       setView: (v) => set({ view: v, entered: true }),
       pushActivity: (message, kind = "info") =>
         set((s) => ({ activity: [{ id: uid("act"), time: now(), message, kind }, ...s.activity].slice(0, 60) })),
-      addCompetitor: (c) => set((s) => ({ competitors: [c, ...s.competitors] })),
+      addCompetitor: (c) => set((s) => ({ competitors: [{ ...c, updatedAt: now() }, ...s.competitors] })),
       removeCompetitor: (id) => set((s) => ({ competitors: s.competitors.filter((c) => c.id !== id) })),
       upsertDraft: (d) => {
         const nd: Draft = { ...d, updatedAt: now() };
         set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? nd : x)) : [nd, ...s.drafts] }));
       },
       removeDraft: (id) => set((s) => ({ drafts: s.drafts.filter((d) => d.id !== id) })),
-      setSettings: (settings) => set({ settings }),
-      setTrends: (trends) => set({ trends }),
+      setSettings: (settings) => set({ settings: { ...settings, updatedAt: now() } }),
+      setTrends: (trends) => set({ trends: trends.map((t) => ({ ...t, updatedAt: now() })) }),
       cancelRun: () => {
         set({ cancelRequested: true });
         rustAbort?.abort();
@@ -148,7 +148,7 @@ export const useStore = create<State>()(
           competitors: p.competitors !== null ? (p.competitors as Competitor[]) : get().competitors,
           drafts: p.drafts !== null ? (p.drafts as Draft[]) : get().drafts,
           runs: p.runs !== null ? (p.runs as ResearchRun[]) : get().runs,
-          settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings } : get().settings,
+          settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings, updatedAt: p.settings.updatedAt ?? now() } : get().settings,
         });
         return true;
       },
@@ -163,6 +163,7 @@ export const useStore = create<State>()(
             const session = await signInWithPassword(cfg, settings, username, password);
             set({ session, entered: true, syncStatus: "idle" });
             get().pushActivity(`Signed in as ${session.username} (Supabase Auth).`, "success");
+            void get().syncNow(); // pull the shared database (Phase 5)
             return { ok: true };
           }
           if (settings.localUsername && settings.localPasswordHash && settings.localPasswordSalt) {
@@ -229,7 +230,7 @@ export const useStore = create<State>()(
         const cfg = supabaseConfig(s.settings);
         if (!cfg || !s.session || s.session.mode !== "supabase") {
           set({ syncStatus: "local-only" });
-          return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Supabase sync unavailable — configure Supabase in Settings and sign in with it." } as SyncResult;
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Supabase sync unavailable — configure Supabase in Settings and sign in with it.", errors: ["Supabase sync unavailable — configure Supabase in Settings and sign in with it."], collections: [] } as SyncResult;
         }
         set({ syncStatus: "syncing" });
         try {
@@ -238,19 +239,27 @@ export const useStore = create<State>()(
             session = await refreshSession(cfg, session);
             set({ session });
           }
-          const { result, merged } = await syncDrafts(s.settings, session, s.drafts);
-          if (!result.ok) {
-            set({ syncStatus: "error" });
-            return result;
+          const snapshot = { trends: get().trends, competitors: get().competitors, drafts: get().drafts, runs: get().runs, approvals: get().approvals, agentJobs: get().agentJobs, settings: get().settings };
+          const { result, snapshot: merged } = await syncAll(s.settings, session, snapshot);
+          set({
+            trends: merged.trends, competitors: merged.competitors, drafts: merged.drafts,
+            runs: merged.runs, approvals: merged.approvals, agentJobs: merged.agentJobs,
+            settings: merged.settings,
+            syncStatus: result.ok ? "synced" : "error",
+            lastSync: result.ok ? now() : s.lastSync,
+          });
+          const detail = result.collections?.map((c) => `${c.table} ${c.pushed}↑/${c.pulled}↓`).join(" · ") || "";
+          if (result.ok) {
+            s.pushActivity(`Supabase sync complete (${detail}).${result.conflicts ? ` ${result.conflicts} approval conflict(s) resolved by the newer decision — review in Agent Control.` : ""}`, "success");
+          } else {
+            s.pushActivity(`Supabase sync partial — ${result.errors?.length || 0} collection(s) need attention: ${result.errors?.[0] || ""} (other collections synced; local data untouched).`, "alert");
           }
-          set({ drafts: merged, syncStatus: "synced", lastSync: now() });
-          s.pushActivity(`Supabase sync complete: pushed ${result.pushed}, pulled ${result.pulled}, ${result.merged} drafts total.`, "success");
           return result;
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
           set({ syncStatus: "error" });
           s.pushActivity(`Supabase sync failed: ${error}`, "alert");
-          return { ok: false, pushed: 0, pulled: 0, merged: 0, error } as SyncResult;
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error, errors: [error], collections: [] } as SyncResult;
         }
       },
 

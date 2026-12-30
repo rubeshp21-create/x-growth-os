@@ -214,3 +214,20 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   per-provider totals. UI caps tighten against env ceilings
   (`XGROWTH_DAILY_SPEND_USD` / `XGROWTH_MONTHLY_SPEND_USD`).
 - Setup & pricing details: [`docs/APIS.md`](docs/APIS.md), template: [`.env.example`](.env.example).
+
+---
+
+## 40-Agent Upgrade — Phase 5: full PC/Android synchronisation
+
+- All collections now sync through Supabase: drafts, trends, competitors,
+  research history (`content_history`), approvals, agent jobs, and settings
+  (new additive migration `0002_settings_table.sql`).
+- Merge rules: newer `updatedAt` wins for versioned records; immutable
+  union for runs/jobs; approvals prefer decided records and **count**
+  divergent-decision conflicts in the sync report (never silent); settings
+  are whole-object last-write-wins with device fields (Supabase key,
+  local-gate credentials) never leaving the device.
+- Sync triggers: after Supabase sign-in, manual Sync Now, or optionally
+  after each completed run (auto-sync). Per-collection failures are
+  isolated and reported; the header chip shows sync state.
+  Details: [`docs/SYNC.md`](docs/SYNC.md).
