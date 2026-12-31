@@ -463,3 +463,11 @@ dual neon drop-shadows, twinkling sparkle dust, and a glowing hairline
 Inside the app, a reusable `.brand-text` style (gradient + halo glow)
 and gradient logo marks carry the same unique identity in the sidebar,
 mobile header, footer, and login screen.
+
+## Phase 21 — vice-chrome title treatment
+
+The intro title takes energy from premium game-title design (faceted
+chrome gradient bands running cyan → white → indigo → hot pink, an
+italic skew stance, neon halo) while remaining original typography —
+no copied artwork or imagery. The in-app brand gradient and logo
+marks (sidebar, mobile header, login) match the same palette.
