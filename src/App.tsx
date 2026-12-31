@@ -164,11 +164,12 @@ export default function App() {
     { id: "act-lock", label: "Lock screen", group: "Actions", keywords: "lock exit", action: () => setEntered(false) },
   ];
 
-  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
-
-  // Single-owner gate: when authentication is configured (Supabase or local
-  // device password) there is no guest access to the dashboard.
+  // Single-owner gate FIRST (Phase 12 simplicity): when authentication is
+  // configured (Supabase or local device password), username/password IS
+  // the first screen — no landing-page step in between, and no guest access.
   if (authConfigured(settings) && !session) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
+
+  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics

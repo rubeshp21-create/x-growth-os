@@ -58,9 +58,8 @@ export function SectionTitle({ kicker, title, right }: { kicker: string; title: 
   return (
     <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
       <div>
-        <div className="text-[10px] font-mono tracking-[0.35em] text-cyan-300/80 mb-1">{kicker}</div>
-        <h1 className="font-display text-2xl md:text-3xl font-bold tracking-wide text-white">{title}</h1>
-        <div className="h-px w-24 bg-gradient-to-r from-cyan-400 to-transparent mt-2" />
+        <div className="text-[11px] text-slate-500 mb-1">{kicker}</div>
+        <h1 className="font-display text-2xl md:text-3xl font-bold capitalize text-white">{title}</h1>
       </div>
       {right}
     </div>
