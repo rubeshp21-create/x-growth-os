@@ -25,5 +25,5 @@ test("20B: glowing brand identity inside the app (sidebar, mobile header, footer
   assert.ok(css.includes("drop-shadow(0 0 10px rgba(34,211,238,.45))"), "brand halo shadow");
   const app = read("src/App.tsx");
   assert.ok((app.match(/brand-text/g) || []).length >= 3, "brand glow applied in sidebar, mobile header, and footer");
-  assert.ok(app.includes("bg-gradient-to-br from-cyan-400 to-violet-500"), "gradient logo mark matches the login/intro identity");
+  assert.ok(app.includes("bg-gradient-to-br from-cyan-400 via-fuchsia-500 to-pink-500"), "gradient logo mark matches the login/intro identity");
 });

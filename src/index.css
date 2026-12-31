@@ -201,7 +201,7 @@ label.lbl { font-size: 12px; letter-spacing: .01em; color: #a9bcd8; font-weight:
 /* Phase 20 glowing brand: gradient text with a layered neon halo.
    Used by the intro title echoes and every in-app "X GROWTH OS" brand. */
 .brand-text {
-  background: linear-gradient(92deg, #a5f3fc 0%, #22d3ee 40%, #818cf8 75%, #c4b5fd 100%);
+  background: linear-gradient(92deg, #a5f3fc 0%, #22d3ee 35%, #e879f9 75%, #f472b6 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

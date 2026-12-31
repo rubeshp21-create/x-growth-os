@@ -57,7 +57,7 @@ export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
       <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(70% 55% at 50% 0%, rgba(34,211,238,0.12), transparent 70%), radial-gradient(50% 40% at 85% 100%, rgba(139,92,246,0.10), transparent 70%)" }} />
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease: "easeOut" }} className="panel panel-primary w-full max-w-sm p-8 relative my-auto">
         <div className="flex flex-col items-center text-center">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center font-display font-black text-white text-xl shadow-glow">X</div>
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 via-fuchsia-500 to-pink-500 flex items-center justify-center font-display font-black text-white text-xl shadow-glow">X</div>
           <h1 className="font-display text-2xl mt-4 text-white">{setupMode ? "Create your account" : "Welcome back"}</h1>
           <p className="text-sm text-slate-400 mt-1.5">
             {setupMode

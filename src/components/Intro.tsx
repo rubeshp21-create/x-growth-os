@@ -86,26 +86,34 @@ export default function Intro({ onDone }: { onDone: () => void }) {
         <svg
           viewBox="0 0 1000 190"
           className="w-[min(94vw,1500px)] h-auto mx-auto"
-          style={{ filter: "drop-shadow(0 0 18px rgba(34,211,238,.55)) drop-shadow(0 0 52px rgba(129,140,248,.35))" }}
+          style={{ filter: "drop-shadow(0 0 18px rgba(34,211,238,.55)) drop-shadow(0 0 52px rgba(232,121,249,.35))" }}
           role="img"
           aria-label={TITLE}
         >
           <defs>
+            {/* Faceted vice-chrome gradient (Phase 21): bright facet bands
+                cyan -> violet -> hot pink. Inspired by premium game-title
+                energy; original typography only — no copied artwork. */}
             <linearGradient id="introGrad" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stopColor="#a5f3fc" />
-              <stop offset="38%" stopColor="#22d3ee" />
-              <stop offset="72%" stopColor="#818cf8" />
-              <stop offset="100%" stopColor="#c4b5fd" />
+              <stop offset="18%" stopColor="#ffffff" />
+              <stop offset="34%" stopColor="#22d3ee" />
+              <stop offset="55%" stopColor="#6366f1" />
+              <stop offset="71%" stopColor="#e879f9" />
+              <stop offset="86%" stopColor="#f0abfc" />
+              <stop offset="100%" stopColor="#f472b6" />
             </linearGradient>
           </defs>
+          <g transform="skewX(-6)">
           <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black intro-halo" fill="#22d3ee" aria-hidden="true">X GROWTH OS</text>
           <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black" fill="#22d3ee" opacity={0.4} transform="translate(-3 0)" aria-hidden="true">X GROWTH OS</text>
-          <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black" fill="#a78bfa" opacity={0.4} transform="translate(3 0)" aria-hidden="true">X GROWTH OS</text>
+          <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black" fill="#f472b6" opacity={0.4} transform="translate(3 0)" aria-hidden="true">X GROWTH OS</text>
           <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black" fill="url(#introGrad)">
             {TITLE.split("").map((ch, i) => (
               <tspan key={i} className="intro-letter" style={{ animationDelay: `${0.15 + i * 0.07}s` }}>{ch === " " ? "\u00A0" : ch}</tspan>
             ))}
           </text>
+          </g>
         </svg>
         <div className="intro-line mx-auto mt-7 h-px w-56 bg-gradient-to-r from-transparent via-cyan-300/80 to-transparent shadow-[0_0_14px_rgba(34,211,238,.55)]" style={{ animationDelay: ".95s" }} />
         <p className="intro-fade mt-6 text-[11px] tracking-[0.55em] text-slate-300" style={{ animationDelay: "1.15s", textShadow: "0 0 18px rgba(34,211,238,.35)" }}>PRIVATE INTELLIGENCE SYSTEM</p>
