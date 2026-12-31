@@ -317,3 +317,20 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   (initial JS 184K → 62K); the in-app reduced-motion setting now also
   gates framer-motion via `MotionConfig`; skip-to-content link,
   `:focus-visible` ring, and accessible names on collapsed-nav buttons.
+
+---
+
+## 40-Agent Upgrade — Phase 10: premium futuristic UX overhaul
+
+- **10A — Luxury visual system + simpler shell:** layered ambient glows,
+  sheen-sweep hero panels, gradient display text, light-sweep primary
+  buttons (transform-only animations); navigation regrouped into four
+  tiers (COMMAND / CREATE / INSIGHT / SYSTEM) and a **journey bar**
+  (Run → Review → Approve → Publish manually) that always shows the
+  next step from live state.
+- **10B — Animated Process Map:** the 10-stage cycle visualized as a
+  glowing serpentine journey — progress fill, status-coded nodes, and a
+  pulsing active stage — in the pipeline overlay (live) and the Overview
+  status panel (last run). Pure SVG/CSS (`pathLength` fill + one CSS
+  pulse), so it stays at 60fps on modest hardware and fully respects
+  reduced-motion settings.
