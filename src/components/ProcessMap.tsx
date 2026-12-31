@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Check, X } from "lucide-react";
+import { BarChart3, Check, Crosshair, FileText, Flag, PenLine, Radio, ShieldCheck, Target, TrendingUp, Users, X, type LucideIcon } from "lucide-react";
 /** Structural stage shape (store pipeline stages and run.stages both fit). */
 export interface MapStage {
   name: string;
@@ -12,8 +12,10 @@ export interface MapStage {
  *
  * The 10-stage intelligence cycle rendered as a serpentine journey path:
  * a dim track with a glowing gradient fill that advances as stages
- * complete, and status-coded nodes (completed / running (pulsing) /
- * partial / failed / pending). While a stage is running, a stream of
+ * complete, and status-coded journey medallions (completed / running
+ * (pulsing) / partial / failed / pending), adapted from a customer-journey
+ * road reference with one illustrated station per stage title (Phase 18).
+ * While a stage is running, a stream of
  * light packets flows along the path into the stages (Phase 17A):
  * CSS dash motion + SVG animateMotion, hidden under reduced motion.
  * Pure SVG + CSS — no canvas, no per-frame JS — so it stays smooth on
@@ -31,6 +33,9 @@ export const NODE_POINTS: Pt[] = [
   { x: 7, y: 13 }, { x: 26.5, y: 13 }, { x: 46, y: 13 }, { x: 65.5, y: 13 }, { x: 85, y: 13 },
   { x: 85, y: 31 }, { x: 65.5, y: 31 }, { x: 46, y: 31 }, { x: 26.5, y: 31 }, { x: 7, y: 31 },
 ];
+
+/** One illustrated station icon per stage title (Phase 18 journey medallions). */
+export const STAGE_ICONS: LucideIcon[] = [Radio, TrendingUp, Crosshair, Users, BarChart3, Target, PenLine, FileText, ShieldCheck, Flag];
 
 /** Short node labels by pipeline index (full names live in stage.name). */
 const SHORT_LABELS = [
@@ -84,7 +89,7 @@ export function ProcessMap({ stages, compact = false }: { stages: MapStage[]; co
     : "Pipeline not started";
 
   return (
-    <div className="relative py-5" role="img" aria-label={summary}>
+    <div className="relative py-8" role="img" aria-label={summary}>
       <div className="relative w-full" style={{ aspectRatio: "100 / 44" }}>
         <svg className="absolute inset-0 w-full h-full" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true">
           <defs>
@@ -94,12 +99,13 @@ export function ProcessMap({ stages, compact = false }: { stages: MapStage[]; co
               <stop offset="100%" stopColor="#a78bfa" />
             </linearGradient>
           </defs>
-          <path d={path} fill="none" stroke="#1e2a44" strokeWidth={2} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
+          <path d={path} fill="none" stroke="#141f36" strokeWidth={5.5} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
+          <path d={path} fill="none" stroke="#42598a" strokeWidth={1.15} strokeDasharray="1.6 2.4" pathLength={100} vectorEffect="non-scaling-stroke" strokeLinecap="round" opacity={0.85} />
           <path
             d={path}
             fill="none"
             stroke={`url(#${gradId})`}
-            strokeWidth={2.5}
+            strokeWidth={5.5}
             vectorEffect="non-scaling-stroke"
             strokeLinecap="round"
             pathLength={100}
@@ -124,26 +130,27 @@ export function ProcessMap({ stages, compact = false }: { stages: MapStage[]; co
           const status = stage?.status ?? "PENDING";
           const top = i < 5;
           const nodeCls =
-            status === "COMPLETED" ? "border-cyan-300 bg-cyan-400/25 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,.45)]"
-            : status === "RUNNING" ? "border-cyan-300 bg-cyan-400/15 text-cyan-100"
-            : status === "PARTIALLY COMPLETED" ? "border-amber-300 bg-amber-400/20 text-amber-100"
-            : status === "FAILED" ? "border-rose-400 bg-rose-500/20 text-rose-100"
+            status === "COMPLETED" ? "border-transparent bg-gradient-to-br from-cyan-400 to-violet-500 text-white shadow-[0_0_18px_rgba(34,211,238,.5)]"
+            : status === "RUNNING" ? "border-cyan-300 bg-[#0b1626] text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,.45)]"
+            : status === "PARTIALLY COMPLETED" ? "border-amber-300/80 bg-amber-400/10 text-amber-200"
+            : status === "FAILED" ? "border-rose-400 bg-rose-500/15 text-rose-200"
             : "border-[#2a3752] bg-[#0a0f1e] text-slate-500";
-          const sizeCls = compact ? "w-5 h-5 text-[9px]" : "w-7 h-7 text-[10px]";
+          const sizeCls = compact ? "w-7 h-7" : "w-11 h-11";
+          const Icon = STAGE_ICONS[i];
           return (
             <div key={i} className="absolute" style={{ left: `${pt.x}%`, top: `${(pt.y / 44) * 100}%`, transform: "translate(-50%,-50%)" }}>
               {!compact && (
-                <span className={`absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-[9px] font-mono tracking-[0.14em] ${top ? "bottom-full mb-1.5" : "top-full mt-1.5"} ${status === "PENDING" ? "text-slate-600" : "text-slate-300"}`}>
-                  {shortLabel(stage ?? ({ name: "" } as MapStage), i).toUpperCase()}
+                <span className={`absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-medium tracking-wide ${top ? "bottom-full mb-2" : "top-full mt-2"} ${status === "PENDING" ? "text-slate-600" : "text-slate-200"}`}>
+                  {shortLabel(stage ?? ({ name: "" } as MapStage), i)}
                 </span>
               )}
               <span className={`relative flex ${sizeCls} rounded-full border items-center justify-center font-mono ${nodeCls}`}>
                 {status === "RUNNING" && <span className="node-pulse-ring absolute inset-0 rounded-full border border-cyan-300/80" aria-hidden="true" />}
-                {status === "COMPLETED" ? <Check size={compact ? 10 : 13} strokeWidth={3} />
-                  : status === "FAILED" ? <X size={compact ? 10 : 13} strokeWidth={3} />
-                  : status === "PARTIALLY COMPLETED" ? <span className="block w-1.5 h-1.5 rounded-full bg-amber-300" aria-hidden="true" />
-                  : status === "RUNNING" ? <span className="block w-1.5 h-1.5 rounded-full bg-cyan-300" aria-hidden="true" />
-                  : <span>{i + 1}</span>}
+                {status === "FAILED" ? <X size={compact ? 13 : 19} strokeWidth={2.5} />
+                  : <Icon size={compact ? 13 : 19} strokeWidth={2} />}
+                {!compact && status === "COMPLETED" && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-400 text-[#052e22] flex items-center justify-center border border-[#0a0f1e]" aria-hidden="true"><Check size={10} strokeWidth={3.5} /></span>
+                )}
               </span>
             </div>
           );

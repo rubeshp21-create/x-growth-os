@@ -8,7 +8,7 @@ import { useStore } from "./store";
 import Intro from "./components/Intro";
 import UpdatePrompt from "./components/UpdatePrompt";
 import LockScreen from "./components/LockScreen";
-import { ProcessMap } from "./components/ProcessMap";
+import { ProcessMap, STAGE_ICONS } from "./components/ProcessMap";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { isPaletteChord } from "./lib/palette";
 import { buildBackup } from "./lib/backup";
@@ -60,16 +60,17 @@ function PipelineOverlay() {
   const { running, activeStages, cancelRun, setView, setEntered } = useStore();
   const done = activeStages.filter((s) => s.status === "COMPLETED" || s.status === "PARTIALLY COMPLETED").length;
   const activeStage = activeStages.find((s) => s.status === "RUNNING") ?? [...activeStages].reverse().find((s) => s.detail);
+  const ActiveIcon = STAGE_ICONS[Math.max(0, Math.min(9, (activeStage?.id ?? 1) - 1))];
   if (!running) return null;
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
       <motion.div initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="panel panel-primary w-full max-w-3xl max-h-[88vh] overflow-auto p-5 shadow-glow">
         <div className="flex justify-between items-start gap-3">
           <div>
-            <div className="text-[10px] font-mono tracking-[0.35em] text-cyan-300">AUTONOMOUS INTELLIGENCE CYCLE</div>
-            <div className="font-display text-lg mt-1">INITIATE GROWTH INTELLIGENCE</div>
+            <div className="text-[11px] text-cyan-300">Your research cycle is running</div>
+            <div className="font-display text-lg mt-1">Research cycle</div>
           </div>
-          <button onClick={cancelRun} className="btn-ghost px-3 py-2 text-[10px] flex items-center gap-1.5 text-rose-300"><Square size={11} /> CANCEL</button>
+          <button onClick={cancelRun} className="btn-ghost px-3 py-2 text-[10px] flex items-center gap-1.5 text-rose-300"><Square size={11} /> Cancel</button>
         </div>
         <ProcessMap stages={activeStages} />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-400 -mt-1">
@@ -82,13 +83,16 @@ function PipelineOverlay() {
           </span>
         </div>
         {activeStage?.detail && (
-          <div className="mt-4 border border-[#22304e] rounded-md px-3.5 py-2.5 bg-[#0a0f1e]/80">
-            <span className="text-[10px] font-mono tracking-[0.25em] text-cyan-300">{activeStage.name.toUpperCase()} · {activeStage.status}</span>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">{activeStage.detail}</p>
+          <div className="mt-4 border border-[#22304e] rounded-[10px] px-3.5 py-3 bg-[#0a0f1e]/80 flex items-center gap-3">
+            <span className="w-10 h-10 shrink-0 rounded-full bg-gradient-to-br from-cyan-400/25 to-violet-500/25 border border-cyan-300/50 text-cyan-200 flex items-center justify-center"><ActiveIcon size={18} /></span>
+            <div className="min-w-0">
+              <span className="text-xs font-semibold capitalize text-cyan-200">{activeStage.name} · {activeStage.status.toLowerCase()}</span>
+              <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">{activeStage.detail}</p>
+            </div>
           </div>
         )}
         <p className="text-[11px] text-slate-500 mt-4">If one source fails, the cycle continues with available sources. Results persist to Research History automatically.</p>
-        <button onClick={() => { setView("drafts"); setEntered(true); }} className="btn-ghost px-4 py-2.5 text-[11px] mt-2">VIEW DRAFT STUDIO AFTER COMPLETION</button>
+        <button onClick={() => { setView("drafts"); setEntered(true); }} className="btn-ghost px-4 py-2.5 text-xs mt-2">Go to Draft Studio</button>
       </motion.div>
     </motion.div>
   );
