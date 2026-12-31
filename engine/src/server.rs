@@ -331,7 +331,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             let (daily, monthly) = state.ledger.caps();
             let ai_cfg = crate::ai::config_from_env();
             json_response(&mut stream, state, 200, "OK", &json!({
-                "x_api": {"configured": crate::xapi::is_configured(), "source": "official X API v2 (api.x.com)", "token_env": "X_BEARER_TOKEN"},
+                "xApi": {"configured": crate::xapi::is_configured(), "source": "official X API v2 (api.x.com)", "tokenEnv": "X_BEARER_TOKEN"},
                 "rss": {"configured": crate::rss::feeds_explicitly_configured(), "effectiveFeeds": crate::rss::effective_feeds().len(), "env": "XGROWTH_RSS_FEEDS"},
                 "ai": {"configured": ai_cfg.is_some(), "model": ai_cfg.as_ref().map(|c| c.model.clone()), "env": "AI_API_KEY"},
                 "caps": {"dailySpendUsd": daily, "monthlySpendUsd": monthly},

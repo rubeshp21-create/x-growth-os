@@ -104,7 +104,7 @@ export function mergeApprovals(local: ApprovalItem[], remote: ApprovalItem[]): {
   return { merged: [...byId.values()], conflicts };
 }
 
-const DEVICE_SETTING_FIELDS = ["supabaseUrl", "supabaseAnonKey", "localUsername", "localPasswordHash", "localPasswordSalt"] as const;
+const DEVICE_SETTING_FIELDS = ["supabaseUrl", "supabaseAnonKey", "localUsername", "localPasswordHash", "localPasswordSalt", "engineToken"] as const;
 
 /** Settings subset that may leave the device: secrets stripped, device fields removed. */
 export function sanitizeSyncSettings(settings: AppSettings): AppSettings {

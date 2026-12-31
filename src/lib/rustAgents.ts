@@ -1,4 +1,5 @@
 import type { AgentDef, AgentJobRecord, AgentResultRecord, ApprovalItem } from "../types";
+import { engineAuthHeaders } from "./engineAuth";
 
 /**
  * Client for the Rust engine's 40-agent endpoints (Phase 2):
@@ -13,11 +14,11 @@ import type { AgentDef, AgentJobRecord, AgentResultRecord, ApprovalItem } from "
 
 const trimSlash = (u: string) => u.replace(/\/$/, "");
 
-export async function fetchAgentRegistry(backendUrl: string, timeoutMs = 2500): Promise<AgentDef[] | null> {
+export async function fetchAgentRegistry(backendUrl: string, token?: string, timeoutMs = 2500): Promise<AgentDef[] | null> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(`${trimSlash(backendUrl)}/agents`, { signal: ctrl.signal });
+    const res = await fetch(`${trimSlash(backendUrl)}/agents`, { headers: engineAuthHeaders(token), signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) return null;
     const j = await res.json();
@@ -28,11 +29,11 @@ export async function fetchAgentRegistry(backendUrl: string, timeoutMs = 2500): 
   }
 }
 
-async function postControl(backendUrl: string, path: string, body?: unknown): Promise<void> {
+async function postControl(backendUrl: string, path: string, body?: unknown, token?: string): Promise<void> {
   try {
     await fetch(`${trimSlash(backendUrl)}${path}`, {
       method: "POST",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...engineAuthHeaders(token) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -40,15 +41,15 @@ async function postControl(backendUrl: string, path: string, body?: unknown): Pr
   }
 }
 
-export const cancelRustAgents = (u: string) => postControl(u, "/agents/cancel");
-export const pauseRustAgents = (u: string) => postControl(u, "/agents/pause");
-export const resumeRustAgents = (u: string) => postControl(u, "/agents/resume");
+export const cancelRustAgents = (u: string, token?: string) => postControl(u, "/agents/cancel", undefined, token);
+export const pauseRustAgents = (u: string, token?: string) => postControl(u, "/agents/pause", undefined, token);
+export const resumeRustAgents = (u: string, token?: string) => postControl(u, "/agents/resume", undefined, token);
 
-export async function decideApprovalViaRust(backendUrl: string, id: string, decision: "approve" | "reject"): Promise<ApprovalItem | null> {
+export async function decideApprovalViaRust(backendUrl: string, id: string, decision: "approve" | "reject", token?: string): Promise<ApprovalItem | null> {
   try {
     const res = await fetch(`${trimSlash(backendUrl)}/approvals/decide`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...engineAuthHeaders(token) },
       body: JSON.stringify({ id, decision }),
     });
     if (!res.ok) return null;
@@ -67,6 +68,7 @@ type AgentSseEvent =
 
 export async function runAgentsViaRust(args: {
   backendUrl: string;
+  engineToken?: string;
   input: Record<string, unknown>;
   signal: AbortSignal;
   onStarted: (agent: AgentDef) => void;
@@ -74,7 +76,7 @@ export async function runAgentsViaRust(args: {
 }): Promise<AgentJobRecord> {
   const res = await fetch(`${trimSlash(args.backendUrl)}/agents/run`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...engineAuthHeaders(args.engineToken) },
     body: JSON.stringify(args.input),
     signal: args.signal,
   });
@@ -141,11 +143,11 @@ export interface IntegrationsStatus {
   note?: string;
 }
 
-async function fetchJson<T>(backendUrl: string, path: string, timeoutMs = 3000): Promise<T | null> {
+async function fetchJson<T>(backendUrl: string, path: string, token?: string, timeoutMs = 3000): Promise<T | null> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(`${trimSlash(backendUrl)}${path}`, { signal: ctrl.signal });
+    const res = await fetch(`${trimSlash(backendUrl)}${path}`, { headers: engineAuthHeaders(token), signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) return null;
     return (await res.json()) as T;
@@ -154,5 +156,5 @@ async function fetchJson<T>(backendUrl: string, path: string, timeoutMs = 3000):
   }
 }
 
-export const fetchUsage = (backendUrl: string) => fetchJson<UsageSummary>(backendUrl, "/usage");
-export const fetchIntegrations = (backendUrl: string) => fetchJson<IntegrationsStatus>(backendUrl, "/integrations");
+export const fetchUsage = (backendUrl: string, token?: string) => fetchJson<UsageSummary>(backendUrl, "/usage", token);
+export const fetchIntegrations = (backendUrl: string, token?: string) => fetchJson<IntegrationsStatus>(backendUrl, "/integrations", token);

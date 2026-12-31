@@ -134,6 +134,11 @@ export interface AppSettings {
   weights: Weights;
   voice: VoiceConfig;
   backendUrl: string;
+  /** Optional Rust-engine access token (Phase 9A), sent as the
+   *  `X-Growth-OS-Token` header. Required only when the engine runs with
+   *  XGROWTH_API_TOKEN set (e.g. exposed on a LAN or remotely). Device-only:
+   *  stripped from backups and never synced. */
+  engineToken?: string;
   reduceMotion: boolean;
   accent: string;
   /** Run the Overview automation workflow in the Rust engine when it is

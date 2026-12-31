@@ -8,6 +8,7 @@ import { downloadFile, draftsToCsv } from "../lib/engine";
 import { buildBackup } from "../lib/backup";
 import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
+import { engineAuthHeaders } from "../lib/engineAuth";
 import type { Weights } from "../types";
 
 const fade = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
@@ -171,7 +172,7 @@ export function Integrations() {
   const [integ, setInteg] = useState<IntegrationsStatus | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const refreshApis = async () => {
-    const [i, u] = await Promise.all([fetchIntegrations(settings.backendUrl), fetchUsage(settings.backendUrl)]);
+    const [i, u] = await Promise.all([fetchIntegrations(settings.backendUrl, settings.engineToken), fetchUsage(settings.backendUrl, settings.engineToken)]);
     setInteg(i); setUsage(u);
   };
   useEffect(() => { void refreshApis(); }, []);
@@ -194,7 +195,7 @@ export function Integrations() {
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 3500);
-      const res = await fetch(`${settings.backendUrl.replace(/\/$/, "")}/health`, { signal: ctrl.signal });
+      const res = await fetch(`${settings.backendUrl.replace(/\/$/, "")}/health`, { headers: engineAuthHeaders(settings.engineToken), signal: ctrl.signal });
       clearTimeout(t);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const j = await res.json();
@@ -231,6 +232,9 @@ export function Integrations() {
           <div className="flex items-center gap-2 font-display tracking-widest text-sm"><KeyRound size={16} className="text-cyan-300" /> RUST AUTOMATION ENGINE</div>
           <label className="lbl mt-4">BACKEND URL</label>
           <input value={settings.backendUrl} onChange={(e) => setSettings({ ...settings, backendUrl: e.target.value })} className="input font-mono text-xs" placeholder="http://localhost:8000" />
+          <label className="lbl mt-4">ENGINE ACCESS TOKEN (OPTIONAL)</label>
+          <input type="password" autoComplete="off" value={settings.engineToken ?? ""} onChange={(e) => setSettings({ ...settings, engineToken: e.target.value })} className="input font-mono text-xs" placeholder="Only if the engine runs with XGROWTH_API_TOKEN set" />
+          <p className="text-[11px] text-slate-500 mt-1">Device-only: never synced or backed up. Required when the engine is exposed beyond loopback (LAN / remote). See docs/REMOTE_ENGINE.md.</p>
           <button disabled={testing} onClick={() => void test()} className="btn-primary px-5 py-3 text-[11px] mt-3 flex items-center gap-2"><RefreshCw size={13} className={testing ? "animate-spin" : ""} /> {testing ? "TESTING…" : "TEST CONNECTION"}</button>
           {testResult && <p className="text-xs text-slate-300 mt-3 leading-relaxed">{testResult}</p>}
           <div className="mt-5 space-y-2 text-xs text-slate-400">

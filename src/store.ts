@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     style: "Clear hooks, short paragraphs, measured conclusions",
   },
   backendUrl: "http://localhost:8000",
+  engineToken: "",
   reduceMotion: false,
   accent: "#22d3ee",
   useRustEngine: true,
@@ -134,7 +135,7 @@ export const useStore = create<State>()(
       cancelRun: () => {
         set({ cancelRequested: true });
         rustAbort?.abort();
-        void cancelRustRun(get().settings.backendUrl);
+        void cancelRustRun(get().settings.backendUrl, get().settings.engineToken);
       },
       deleteRun: (id) => set((s) => ({ runs: s.runs.filter((r) => r.id !== id) })),
       clearHistory: () => set({ runs: [], lastSync: null }),
@@ -270,7 +271,7 @@ export const useStore = create<State>()(
       refreshAgentRegistry: async () => {
         const settings = get().settings;
         if (settings.useRustEngine === false) return;
-        const remote = await fetchAgentRegistry(settings.backendUrl).catch(() => null);
+        const remote = await fetchAgentRegistry(settings.backendUrl, settings.engineToken).catch(() => null);
         if (remote) set({ agentRegistry: remote });
       },
       runAgentWorkflow: async (mode, target) => {
@@ -296,13 +297,14 @@ export const useStore = create<State>()(
         const ctx = { trends: get().trends, competitors: get().competitors, voice: settings.voice, weights: settings.weights };
         let usedRust = false;
         if (settings.useRustEngine !== false) {
-          const reachable = await checkRustEngine(settings.backendUrl).catch(() => false);
+          const reachable = await checkRustEngine(settings.backendUrl, settings.engineToken).catch(() => false);
           if (reachable) {
             usedRust = true;
             try {
               agentAbort = new AbortController();
               const job = await runAgentsViaRust({
                 backendUrl: settings.backendUrl,
+                engineToken: settings.engineToken,
                 input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs, dailySpendLimitUsd: settings.dailySpendLimitUsd || 0, monthlySpendLimitUsd: settings.monthlySpendLimitUsd || 0 },
                 signal: agentAbort.signal,
                 onStarted, onFinished,
@@ -331,24 +333,24 @@ export const useStore = create<State>()(
       pauseAgentRun: () => {
         if (agentControl) agentControl.paused = true;
         set({ agentsPaused: true });
-        void pauseRustAgents(get().settings.backendUrl);
+        void pauseRustAgents(get().settings.backendUrl, get().settings.engineToken);
         get().pushActivity("Agent workflow paused (takes effect between agents).", "info");
       },
       resumeAgentRun: () => {
         if (agentControl) agentControl.paused = false;
         set({ agentsPaused: false });
-        void resumeRustAgents(get().settings.backendUrl);
+        void resumeRustAgents(get().settings.backendUrl, get().settings.engineToken);
         get().pushActivity("Agent workflow resumed.", "info");
       },
       cancelAgentRun: () => {
         if (agentControl) agentControl.cancelled = true;
         agentAbort?.abort();
-        void cancelRustAgents(get().settings.backendUrl);
+        void cancelRustAgents(get().settings.backendUrl, get().settings.engineToken);
         set({ agentsPaused: false });
         get().pushActivity("Agent workflow cancellation requested.", "alert");
       },
       decideApproval: (id, decision) => {
-        void decideApprovalViaRust(get().settings.backendUrl, id, decision);
+        void decideApprovalViaRust(get().settings.backendUrl, id, decision, get().settings.engineToken);
         set((st) => ({ approvals: st.approvals.map((a) => (a.id === id ? { ...a, status: decision === "approve" ? "approved" as const : "rejected" as const, decidedAt: now() } : a)) }));
         get().pushActivity(decision === "approve" ? "Approval granted — item is ready for YOU to send manually. Nothing was sent automatically." : "Approval rejected — item will not be sent.", decision === "approve" ? "success" : "alert");
       },
@@ -361,7 +363,7 @@ export const useStore = create<State>()(
           await get().initiateLocal();
           return;
         }
-        const reachable = await checkRustEngine(settings.backendUrl).catch(() => false);
+        const reachable = await checkRustEngine(settings.backendUrl, settings.engineToken).catch(() => false);
         if (!reachable) {
           get().pushActivity(`Rust engine not reachable at ${settings.backendUrl} — using built-in browser pipeline. Start it locally: cd engine && cargo run --release -- serve`, "alert");
           await get().initiateLocal();
@@ -380,6 +382,7 @@ export const useStore = create<State>()(
         try {
           const output = await runPipelineViaRust({
             backendUrl: settings.backendUrl,
+            engineToken: settings.engineToken,
             signal: rustAbort.signal,
             input: {
               trends: get().trends,

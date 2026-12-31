@@ -61,9 +61,9 @@ engine is unaffected (single static binary, `cargo build --release`).
 
 1. **Engine on a LAN without a token is open to that LAN.** Default is
    loopback now; if you bind `0.0.0.0`, set `XGROWTH_API_TOKEN` and put
-   HTTPS in front for any non-home-network access. Note: the browser
-   app does not currently send an engine token, so token-gated remote
-   engines need a non-browser client (or a future settings field).
+   HTTPS in front for any non-home-network access. The app sends the
+   token from Settings → Engine access token (Phase 9A; device-only,
+   never synced/backed up) — see `docs/REMOTE_ENGINE.md`.
 2. **The local device gate is a convenience lock, not encryption.**
    It stores a salted SHA-256 hash in localStorage to keep casual
    browsers out of demo mode. Anyone with access to your unlocked
