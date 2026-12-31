@@ -164,10 +164,13 @@ export default function App() {
     { id: "act-lock", label: "Lock screen", group: "Actions", keywords: "lock exit", action: () => setEntered(false) },
   ];
 
-  // Single-owner gate FIRST (Phase 12 simplicity): when authentication is
-  // configured (Supabase or local device password), username/password IS
-  // the first screen — no landing-page step in between, and no guest access.
-  if (authConfigured(settings) && !session) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
+  // Login-first (Phase 12/13): with authentication configured (Supabase or
+  // local password), username/password IS the first screen. With nothing
+  // configured yet, show the one-time account-setup screen instead of
+  // silently opening the app — skipping is remembered on this device.
+  let setupSkipped = true;
+  try { setupSkipped = localStorage.getItem("xg-setup-skipped") === "1"; } catch { setupSkipped = true; }
+  if (!session && (authConfigured(settings) || !setupSkipped)) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
 
   if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
 

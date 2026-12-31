@@ -29,9 +29,10 @@ test("12A: LockScreen is a premium, friendly sign-in (show/hide password, caps h
 
 test("12A: auth gate routes to login BEFORE the landing page", () => {
   const app = read("src/App.tsx");
-  const gate = app.indexOf("authConfigured(settings) && !session");
+  const gate = app.indexOf("<LockScreen");
   const landing = app.indexOf("<Landing");
   assert.ok(gate > 0 && landing > gate, "username/password must be the first screen when auth is configured");
+  assert.ok(app.includes("xg-setup-skipped"), "first-run setup is skippable and remembered");
 });
 
 test("12A: global calm — no infinite sheen loop, larger inputs, sentence-case titles", () => {
@@ -62,4 +63,16 @@ test("12B: sidebar chrome is quieter — sentence-case brand/CTA, subtler group 
   assert.ok(app.includes("Intelligence command center"), "brand sub calm");
   assert.ok(app.includes('"Run research cycle"'), "sidebar CTA plain language");
   assert.ok(!app.includes("INITIATE INTELLIGENCE"), "shouty CTA removed from sidebar");
+});
+
+test("13A: fresh installs get a visible create-account screen; title never wraps", () => {
+  const lock = read("src/components/LockScreen.tsx");
+  assert.ok(lock.includes("Create your account"), "setup heading when nothing configured");
+  assert.ok(lock.includes("Confirm password"), "confirmation field in setup mode");
+  assert.ok(lock.includes("Skip for now"), "quiet skip escape");
+  assert.ok(lock.includes("setLocalCredentials"), "setup stores salted-hash local credentials");
+  assert.ok(lock.includes("setupMode"), "mode switches on configured state");
+  const landing = read("src/components/Landing.tsx");
+  assert.ok(landing.includes("whitespace-nowrap"), "X GROWTH OS stays on one line");
+  assert.ok(!landing.includes("text-6xl"), "fixed huge size replaced by fluid clamp");
 });

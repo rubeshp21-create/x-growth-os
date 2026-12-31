@@ -5,33 +5,48 @@ import { useStore } from "../store";
 import { authConfigured, supabaseConfig } from "../lib/supabase";
 
 /**
- * Single-owner sign-in (Phase 12 redesign). When authentication is
- * configured this is now the FIRST screen — the shell routes here before
- * the landing page, so username/password is never buried behind marketing
- * content. Visuals match the dashboard's premium system; the sign-in
- * mechanics (Supabase Auth or local salted-hash gate) are unchanged.
- * There is no registration and no guest path — by design.
+ * Single-owner sign-in — and, on a fresh install with nothing configured,
+ * one-time account setup (Phase 13). Before Phase 13, a user with no
+ * credentials configured never saw a login screen at all: the app just
+ * opened. Now the very first launch asks them to create a username and
+ * password for this device (stored only as a salted hash, via the same
+ * local gate Settings uses), with a quiet "Skip for now" escape that is
+ * remembered on the device. Once credentials exist, this screen is pure
+ * sign-in — no registration, no guest path. Supabase-configured installs
+ * always land here in sign-in mode.
  */
 export default function LockScreen() {
-  const { settings, signIn } = useStore();
+  const { settings, signIn, setLocalCredentials, setEntered } = useStore();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const viaSupabase = !!supabaseConfig(settings);
   const configured = authConfigured(settings);
+  const setupMode = !configured;
+  const viaSupabase = !!supabaseConfig(settings);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    if (setupMode) {
+      if (password.length < 6) { setBusy(false); setError("Use at least 6 characters for your password."); return; }
+      if (password !== confirm) { setBusy(false); setError("Passwords do not match — please re-enter both."); return; }
+      await setLocalCredentials(username.trim(), password);
+    }
     const res = await signIn(username.trim(), password);
     setBusy(false);
-    if (!res.ok) setError(res.error || "Sign-in failed. Check your username and password.");
-    else setPassword("");
+    if (!res.ok) setError(res.error || (setupMode ? "Account created, but sign-in failed — try signing in." : "Sign-in failed. Check your username and password."));
+    else { setPassword(""); setConfirm(""); }
+  };
+
+  const skip = () => {
+    try { localStorage.setItem("xg-setup-skipped", "1"); } catch { /* private mode: skip applies this visit only */ }
+    setEntered(true);
   };
 
   const caps = (e: ReactKeyboardEvent) => setCapsLock(e.getModifierState?.("CapsLock") ?? false);
@@ -42,16 +57,18 @@ export default function LockScreen() {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease: "easeOut" }} className="panel panel-primary w-full max-w-sm p-8 relative">
         <div className="flex flex-col items-center text-center">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center font-display font-black text-white text-xl shadow-glow">X</div>
-          <h1 className="font-display text-2xl mt-4 text-white">Welcome back</h1>
+          <h1 className="font-display text-2xl mt-4 text-white">{setupMode ? "Create your account" : "Welcome back"}</h1>
           <p className="text-sm text-slate-400 mt-1.5">
-            {viaSupabase ? "Sign in securely with your owner account." : "Sign in to continue on this device."}
+            {setupMode
+              ? "Set a username and password for this device. You'll sign in with it every time you open the app."
+              : viaSupabase ? "Sign in securely with your owner account." : "Sign in to continue on this device."}
           </p>
         </div>
 
         <form onSubmit={submit} className="mt-7 space-y-4">
           <div>
             <label className="lbl" htmlFor="xg-username">Username</label>
-            <input id="xg-username" className="input" autoComplete="username" autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder={viaSupabase ? "Owner username or email" : "Your username"} required />
+            <input id="xg-username" className="input" autoComplete={setupMode ? "username" : "username"} autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder={viaSupabase ? "Owner username or email" : "Choose a username"} required />
           </div>
           <div>
             <label className="lbl" htmlFor="xg-password">Password</label>
@@ -60,13 +77,13 @@ export default function LockScreen() {
                 id="xg-password"
                 type={showPassword ? "text" : "password"}
                 className="input pr-11"
-                autoComplete="current-password"
+                autoComplete={setupMode ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 onKeyDown={caps}
                 onKeyUp={caps}
                 onBlur={() => setCapsLock(false)}
-                placeholder="Your password"
+                placeholder={setupMode ? "At least 6 characters" : "Your password"}
                 required
               />
               <button
@@ -80,19 +97,31 @@ export default function LockScreen() {
             </div>
             {capsLock && <p className="text-[11px] text-amber-300 mt-1.5">Caps Lock is on</p>}
           </div>
+          {setupMode && (
+            <div>
+              <label className="lbl" htmlFor="xg-confirm">Confirm password</label>
+              <input id="xg-confirm" type={showPassword ? "text" : "password"} className="input" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Re-enter your password" required />
+            </div>
+          )}
           {error && (
             <div role="alert" className="flex items-start gap-2 p-3 rounded-[10px] border border-rose-400/40 bg-rose-500/10 text-xs text-rose-200 leading-relaxed">
               <AlertCircle size={14} className="shrink-0 mt-0.5" /> <span>{error}</span>
             </div>
           )}
-          <button type="submit" disabled={busy || !configured} className="btn-primary w-full px-5 py-3.5 text-sm">
-            {busy ? "Signing in…" : "Sign in"}
+          <button type="submit" disabled={busy} className="btn-primary w-full px-5 py-3.5 text-sm">
+            {busy ? (setupMode ? "Creating…" : "Signing in…") : setupMode ? "Create account" : "Sign in"}
           </button>
         </form>
 
+        {setupMode && (
+          <button onClick={skip} className="w-full text-center text-xs text-slate-500 hover:text-slate-300 mt-4 underline-offset-4 hover:underline">
+            Skip for now
+          </button>
+        )}
+
         <div className="flex items-center justify-center gap-2 mt-6 text-[11px] text-slate-500">
           <ShieldCheck size={13} className="text-emerald-300 shrink-0" />
-          <span>Private by design — nothing publishes without your approval.</span>
+          <span>{setupMode ? "Stored only as a salted hash on this device — never sent anywhere." : "Private by design — nothing publishes without your approval."}</span>
         </div>
       </motion.div>
     </div>

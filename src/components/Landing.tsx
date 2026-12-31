@@ -37,7 +37,7 @@ export default function Landing({ onEnter }: { onEnter: () => void }) {
         transition={{ duration: 0.5, ease: "easeOut" }}
         className="relative z-10 flex-1 flex flex-col items-center justify-center text-center px-5 pb-20"
       >
-        <h1 className="font-display font-black text-gradient leading-none text-6xl md:text-8xl">X GROWTH OS</h1>
+        <h1 className="font-display font-black text-gradient leading-none whitespace-nowrap text-[clamp(2.4rem,9vw,6.5rem)]">X GROWTH OS</h1>
         <p className="mt-6 font-display text-xl md:text-2xl text-slate-100">Understand the conversation. <span className="text-cyan-300">Own the attention.</span></p>
         <p className="mt-4 max-w-xl text-slate-400 text-sm md:text-base leading-relaxed">
           Your personal intelligence engine for discovering trends, decoding competitors, and engineering your next growth opportunity.
