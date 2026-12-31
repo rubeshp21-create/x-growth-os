@@ -400,3 +400,11 @@ transitions smoothly (fade-out/fade-in) to the sign-in page when
 authentication is configured or first-run setup is pending. The intro
 button reads "Continue to sign in" in that case. Signing out returns to
 the intro, so the loop is intro → login → app every time.
+
+## Phase 15 — full-screen intro scene
+
+The app opens with a full-screen luxury brand scene: a giant gradient
+"X GROWTH OS" title reveals letter by letter on a dark, hairline-framed
+stage with a progress line, then moves into the login page (tap anywhere
+to skip). Pure CSS transform/opacity animation — no canvas, no per-frame
+JS — and reduced-motion users get a brief static title instead.
