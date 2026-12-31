@@ -418,3 +418,16 @@ now waits for the reveal (900ms, with a 5s failsafe), and account-setup
 dismissal is session-only: if storage is unavailable (e.g. sandboxed
 previews), the app now fails toward showing the signup/login screens
 rather than silently opening the dashboard.
+
+## Phase 17 — living process animation + automatic update prompts
+
+- **17A Process flow**: while a research cycle is running, streams of
+  light flow along the process-map path into each stage (CSS dash
+  motion + SVG motion packets), on both the full pipeline overlay and
+  the compact Overview map. Hidden under reduced motion; zero per-frame
+  JS.
+- **17B Update detection**: the app compares its loaded bundle hash
+  against the deployed one every 45 seconds (and on focus/tab-show).
+  When a new version is deployed it shows a quiet "New version ready"
+  prompt with one-tap refresh — it never reloads on its own, so
+  in-flight work is safe. Dismissals are remembered per version.
