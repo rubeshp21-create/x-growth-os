@@ -338,6 +338,17 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
                 "note": "Configuration booleans only — no secret values are ever returned.",
             }))
         }
+        ("GET", "/schedule") => {
+            let st = crate::schedule::schedule_status();
+            json_response(&mut stream, state, 200, "OK", &json!({
+                "supported": st.supported,
+                "registered": st.registered,
+                "taskName": st.task_name,
+                "nextRunAt": st.next_run,
+                "detail": st.detail,
+                "note": "Scheduling is managed from the engine CLI on the host machine (engine schedule --daily HH:MM). Scheduled runs only write a JSON snapshot — publishing is always manual.",
+            }))
+        }
         ("GET", "/usage") => {
             let summary = state.ledger.summary();
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&summary).unwrap_or(Value::Null))
@@ -640,6 +651,21 @@ where
     }
 }
 
+/// Runs accepted by backup import: engine snapshots carry `runs` (array);
+/// pipeline CLI output (e.g. from a scheduled run) carries a singular
+/// `run` object plus a `drafts` array — both shapes import cleanly.
+fn parse_import_runs(body: &Value) -> Result<Vec<ResearchRun>, String> {
+    let mut runs = parsed_field::<ResearchRun>(body, "runs")?.unwrap_or_default();
+    if runs.is_empty() {
+        if let Some(run) = body.get("run").filter(|v| !v.is_null()) {
+            let r: ResearchRun = serde_json::from_value(run.clone())
+                .map_err(|e| format!("Field 'run' is invalid: {e}"))?;
+            runs.push(r);
+        }
+    }
+    Ok(runs)
+}
+
 fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     if RunGuard::is_running(&state.running) {
         return json_response(stream, state, 409, "Conflict", &json!({
@@ -662,8 +688,8 @@ fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &
             return json_response(stream, state, code, "Bad Request", &json!({"detail": msg}));
         }
     }
-    let runs_in: Vec<ResearchRun> = match parsed_field(&body, "runs") {
-        Ok(v) => v.unwrap_or_default(),
+    let runs_in: Vec<ResearchRun> = match parse_import_runs(&body) {
+        Ok(v) => v,
         Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
     };
     let drafts_in: Vec<Draft> = match parsed_field(&body, "drafts") {
@@ -760,6 +786,36 @@ mod backup_tests {
         let text = v.to_string();
         assert!(!text.contains("X_BEARER_TOKEN"), "no env/token names in snapshot");
         assert!(!text.to_lowercase().contains("password"), "no credential fields in snapshot");
+    }
+
+    #[test]
+    fn parse_import_runs_accepts_snapshot_and_pipeline_shapes() {
+        // Engine snapshot shape: runs: [...]
+        let snap = json!({"runs": [{
+            "id": "run-snap", "startedAt": "2026-01-01T00:00:00Z", "status": "COMPLETED",
+            "stages": [], "trendsFound": 3, "opportunities": 1, "draftsGenerated": 8,
+            "summary": "s", "provenance": "DEMO DATA"
+        }]});
+        let parsed = parse_import_runs(&snap).expect("snapshot shape must parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "run-snap");
+
+        // Pipeline CLI output shape: singular run + drafts (scheduled runs)
+        let pipe = json!({
+            "engine": "rust",
+            "run": {
+                "id": "run-sched", "startedAt": "2026-01-02T00:00:00Z", "status": "COMPLETED",
+                "stages": [], "trendsFound": 5, "opportunities": 2, "draftsGenerated": 8,
+                "summary": "scheduled", "provenance": "DEMO DATA"
+            },
+            "drafts": []
+        });
+        let parsed = parse_import_runs(&pipe).expect("pipeline shape must parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "run-sched");
+
+        // Neither shape -> empty (not an error)
+        assert!(parse_import_runs(&json!({})).expect("empty ok").is_empty());
     }
 
     #[test]

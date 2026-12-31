@@ -30,6 +30,7 @@ pub mod demo;
 pub mod pipeline;
 pub mod scoring;
 pub mod server;
+pub mod schedule;
 pub mod types;
 pub mod util;
 

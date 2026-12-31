@@ -5,6 +5,11 @@ name: Research Cycle (MODE B — GitHub Automation, Rust engine)
 # secrets (X_BEARER_TOKEN etc.) — they are used only inside the runner
 # environment and never embedded in the deployed frontend.
 on:
+  # Phase 11A: daily scheduled snapshot at 03:00 UTC. Edit the cron (or
+  # delete the schedule block) to change/disable. Note: GitHub auto-disables
+  # schedules on repos with no activity for 60 days (default branch only).
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:

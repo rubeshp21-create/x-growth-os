@@ -45,6 +45,15 @@ SERVE OPTIONS:
   Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
 
+SCHEDULE OPTIONS:
+  schedule --daily HH:MM | --weekly DAY HH:MM | --remove | --status
+                         Register a one-shot scheduled research run with the
+                         OS scheduler (Windows Task Scheduler; elsewhere a
+                         crontab line is printed). Scheduled runs only write
+                         a JSON snapshot — they never publish anything.
+                         [--output FILE] snapshot path
+                         (default %USERPROFILE%/.xgrowth-os/latest-research.json).
+
 AGENTS OPTIONS:
   --list          Print the 40-agent registry JSON and exit.
   --department N  Run only department N (1=Research&Writing, 2=Replies&Engagement,
@@ -58,6 +67,7 @@ EXAMPLES:
   cargo run --release -- agents --list
   cargo run --release -- agents --fast
   cargo run --release -- serve --port 8000
+  cargo run --release -- schedule --daily 09:00
 ";
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -90,6 +100,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&args[1..]),
         "agents" => cmd_agents(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
+        "schedule" => cmd_schedule(&args[1..]),
         other => usage(&format!("unknown command '{other}' (expected 'run', 'agents' or 'serve')")),
     }
 }
@@ -234,6 +245,57 @@ fn cmd_agents(args: &[String]) -> ExitCode {
             }
         }
     }
+    ExitCode::SUCCESS
+}
+
+fn cmd_schedule(args: &[String]) -> ExitCode {
+    use x_growth_os_engine::schedule::{parse_time, parse_weekday, schedule_status, ScheduleSpec};
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("x-growth-os-engine"));
+    let output = flag_value(args, "--output")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(x_growth_os_engine::schedule::default_output_path);
+
+    if args.iter().any(|a| a == "--remove") {
+        return match x_growth_os_engine::schedule::remove() {
+            Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    if let Some(day_raw) = flag_value(args, "--weekly") {
+        // --weekly DAY HH:MM (time is the token after DAY)
+        let idx = args.iter().position(|a| a == "--weekly").unwrap_or(0);
+        let time_raw = args.get(idx + 2).cloned().unwrap_or_default();
+        let spec = (|| {
+            let weekday = parse_weekday(&day_raw)?;
+            let (hour, minute) = parse_time(&time_raw)?;
+            Ok::<ScheduleSpec, String>(ScheduleSpec::Weekly { weekday, hour, minute })
+        })();
+        return match spec {
+            Ok(spec) => match x_growth_os_engine::schedule::register(&spec, &exe, &output) {
+                Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            },
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    if let Some(time_raw) = flag_value(args, "--daily") {
+        let spec = parse_time(&time_raw).map(|(hour, minute)| ScheduleSpec::Daily { hour, minute });
+        return match spec {
+            Ok(spec) => match x_growth_os_engine::schedule::register(&spec, &exe, &output) {
+                Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            },
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    // Default: status report.
+    let st = schedule_status();
+    println!("Scheduled research runs (task '{}'):", st.task_name);
+    println!("  Platform supported: {}", if st.supported { "yes (Windows Task Scheduler)" } else { "no — use crontab (see `schedule --daily HH:MM`)" });
+    println!("  Registered:         {}", if st.registered { "yes" } else { "no" });
+    if let Some(next) = &st.next_run { println!("  Next run:           {next}"); }
+    println!("  Snapshot output:    {}", output.display());
+    println!("  {}", st.detail);
     ExitCode::SUCCESS
 }
 

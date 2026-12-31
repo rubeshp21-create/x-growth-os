@@ -313,6 +313,21 @@ export function Settings() {
       setDiagRunning(false);
     }
   };
+  const [schedMsg, setSchedMsg] = useState("");
+  const refreshSchedule = async () => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const res = await fetch(`${settings.backendUrl.replace(/\/$/, "")}/schedule`, { headers: engineAuthHeaders(settings.engineToken), signal: ctrl.signal });
+      clearTimeout(t);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const j = await res.json();
+      setSchedMsg(j.supported ? (j.registered ? `Registered — next run: ${j.nextRunAt ?? "scheduled by the OS"}. ${j.detail ?? ""}` : "Not registered yet — run the command below on your PC (the engine host) to enable scheduled runs.") : "Automatic scheduling is Windows-only (Task Scheduler). On this engine platform use crontab — see docs/SCHEDULING.md.");
+    } catch {
+      setSchedMsg("Engine not reachable — start it locally to see scheduling status. (Scheduling is configured on the engine host via its CLI; the browser never changes OS schedules.)");
+    }
+  };
+  useEffect(() => { void refreshSchedule(); }, []);
   const diagChip = (st: DiagStatus) =>
     st === "ok" ? "border-emerald-400/40 text-emerald-300" : st === "warn" ? "border-amber-400/40 text-amber-300" : st === "fail" ? "border-rose-400/40 text-rose-300" : "border-slate-500/40 text-slate-400";
   useEffect(() => {
@@ -487,6 +502,19 @@ export function Settings() {
             ) : (
               <p className="text-[11px] text-slate-600 mt-3">Not run yet this session. Results are not stored anywhere.</p>
             )}
+          </div>
+          <div className="panel p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80">SCHEDULED RESEARCH RUNS</div>
+              <button onClick={() => void refreshSchedule()} className="btn-ghost px-4 py-2 text-[11px] flex items-center gap-2"><RefreshCw size={13} /> REFRESH STATUS</button>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">One-shot pipeline runs on a schedule (Windows Task Scheduler via the engine CLI, or GitHub Actions cron). Scheduled runs only write a JSON snapshot — they never publish anything; approvals still wait for you. The snapshot lands in <span className="font-mono text-slate-300">%USERPROFILE%\.xgrowth-os\latest-research.json</span> and can be imported into a live engine (docs/SCHEDULING.md).</p>
+            <div className="font-mono text-[11px] text-cyan-100/90 bg-[#070b15] border border-[#22304e] rounded-md px-3.5 py-3 mt-3 leading-relaxed">
+              x-growth-os-engine schedule --daily 09:00<br />
+              x-growth-os-engine schedule --weekly MON 09:00<br />
+              x-growth-os-engine schedule --status / --remove
+            </div>
+            {schedMsg && <p className="text-[11px] text-slate-400 mt-3 leading-relaxed">{schedMsg}</p>}
           </div>
           <div className="panel p-5 text-xs text-slate-400 leading-relaxed">
             <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-2">SECURITY POSTURE</div>
