@@ -2,18 +2,25 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 
 /**
- * Full-screen luxury intro (Phase 15). A cinematic brand scene — the
- * X GROWTH OS title reveals letter by letter over a quiet, dark stage
- * with a hairline frame — then moves into the next screen (login, or the
- * app when no sign-in is needed). All motion is CSS transform/opacity
- * (compositor-friendly, no per-frame JS, no canvas) and tap-to-skip works
- * anywhere. Reduced-motion users get a calm static title and a short hold.
+ * Full-screen luxury intro (Phase 15; fit fix Phase 16). A cinematic
+ * brand scene — the X GROWTH OS title reveals letter by letter over a
+ * quiet, dark stage with a hairline frame — then moves into the next
+ * screen (login, or the app when no sign-in is needed).
+ *
+ * The title is an SVG <text> stretched with textLength to a fixed share
+ * of the viewBox, so it fits the screen width exactly on every display —
+ * the previous HTML font-size approach could overflow/clip or under-fill
+ * depending on the font metrics (Phase 16 fix). All motion is CSS
+ * transform/opacity: no canvas, no per-frame JS. Skipping is enabled only
+ * after the reveal has had a moment (900ms) so an eager first tap can't
+ * blow straight past login; a 5s failsafe guarantees advancement.
  */
 const TITLE = "X GROWTH OS";
 
 export default function Intro({ onDone }: { onDone: () => void }) {
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
   const [leaving, setLeaving] = useState(false);
+  const [canSkip, setCanSkip] = useState(false);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
   const firedRef = useRef(false);
@@ -29,15 +36,17 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     const showMs = reduced ? 650 : 2450;
     const exitMs = reduced ? 180 : 550;
+    timersRef.current.push(window.setTimeout(() => setCanSkip(true), reduced ? 0 : 900));
     timersRef.current.push(window.setTimeout(() => setLeaving(true), showMs));
     timersRef.current.push(window.setTimeout(finish, showMs + exitMs));
+    timersRef.current.push(window.setTimeout(finish, 5000)); // failsafe: always advance
     return () => { timersRef.current.forEach((t) => window.clearTimeout(t)); };
     // finish is ref-stable by design; re-running on parent renders would restart the scene.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reduced]);
 
   const skip = () => {
-    if (leaving || firedRef.current) return;
+    if (leaving || firedRef.current || !canSkip) return;
     timersRef.current.forEach((t) => window.clearTimeout(t));
     setLeaving(true);
     window.setTimeout(finish, reduced ? 180 : 480);
@@ -54,18 +63,28 @@ export default function Intro({ onDone }: { onDone: () => void }) {
       <div className="intro-frame absolute inset-4 md:inset-6 border border-white/[0.09] rounded-[4px] pointer-events-none" />
       <div className="intro-frame absolute inset-5 md:inset-7 border border-white/[0.04] rounded-[3px] pointer-events-none" style={{ animationDelay: ".35s" }} />
 
-      <main className="relative text-center px-6">
-        <h1
-          className="font-display font-black leading-none whitespace-nowrap text-[clamp(2.6rem,12.5vw,9.5rem)] tracking-[0.04em]"
+      <main className="relative text-center px-4 w-full">
+        <svg
+          viewBox="0 0 1000 190"
+          className="w-[min(94vw,1500px)] h-auto mx-auto"
           style={{ filter: "drop-shadow(0 0 36px rgba(34,211,238,0.20))" }}
+          role="img"
           aria-label={TITLE}
         >
-          {TITLE.split("").map((ch, i) => (
-            <span key={i} aria-hidden="true" className="intro-letter text-gradient" style={{ animationDelay: `${0.15 + i * 0.07}s` }}>
-              {ch === " " ? " " : ch}
-            </span>
-          ))}
-        </h1>
+          <defs>
+            <linearGradient id="introGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#a5f3fc" />
+              <stop offset="38%" stopColor="#22d3ee" />
+              <stop offset="72%" stopColor="#818cf8" />
+              <stop offset="100%" stopColor="#c4b5fd" />
+            </linearGradient>
+          </defs>
+          <text x="50%" y="70%" textAnchor="middle" textLength="920" lengthAdjust="spacingAndGlyphs" fontSize="148" letterSpacing="2" className="font-display font-black" fill="url(#introGrad)">
+            {TITLE.split("").map((ch, i) => (
+              <tspan key={i} className="intro-letter" style={{ animationDelay: `${0.15 + i * 0.07}s` }}>{ch === " " ? "\u00A0" : ch}</tspan>
+            ))}
+          </text>
+        </svg>
         <div className="intro-line mx-auto mt-7 h-px w-56 bg-gradient-to-r from-transparent via-cyan-300/80 to-transparent" style={{ animationDelay: ".95s" }} />
         <p className="intro-fade mt-6 text-[11px] tracking-[0.55em] text-slate-400" style={{ animationDelay: "1.15s" }}>PRIVATE INTELLIGENCE SYSTEM</p>
 

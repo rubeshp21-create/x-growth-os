@@ -171,7 +171,7 @@ label.lbl { font-size: 12px; letter-spacing: .01em; color: #a9bcd8; font-weight:
   from { opacity: 0; transform: translateY(28px) scale(.97); filter: blur(10px); }
   to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
 }
-.intro-letter { display: inline-block; opacity: 0; animation: introLetter .95s cubic-bezier(.22,1,.36,1) forwards; }
+.intro-letter { display: inline-block; opacity: 0; transform-box: fill-box; transform-origin: center; animation: introLetter .95s cubic-bezier(.22,1,.36,1) forwards; }
 @keyframes introFadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .intro-fade { opacity: 0; animation: introFadeUp .8s ease-out forwards; }
 @keyframes introLine { from { transform: scaleX(0); } to { transform: scaleX(1); } }

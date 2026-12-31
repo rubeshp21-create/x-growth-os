@@ -11,7 +11,8 @@ test("15A: Intro is a CSS-only full-screen scene — no canvas, letter reveal, t
   assert.ok(!intro.includes("getContext"), "no canvas 2d context");
   assert.ok(!intro.includes("requestAnimationFrame"), "no per-frame JS loop");
   assert.ok(intro.includes("X GROWTH OS"), "full-screen brand title");
-  assert.ok(intro.includes("text-gradient"), "title keeps gradient (Phase 10)");
+  assert.ok(intro.includes("linearGradient"), "title keeps gradient (Phase 10)");
+  assert.ok(intro.includes("textLength"), "title is fitted to screen width via SVG textLength");
   assert.ok(intro.includes("intro-letter"), "letter-by-letter reveal classes");
   assert.ok(intro.includes("TAP TO CONTINUE"), "skip affordance");
   assert.ok(intro.includes("prefers-reduced-motion"), "reduced-motion short hold");
@@ -78,7 +79,7 @@ test("13A: fresh installs get a visible create-account screen; title never wraps
   assert.ok(lock.includes("setLocalCredentials"), "setup stores salted-hash local credentials");
   assert.ok(lock.includes("setupMode"), "mode switches on configured state");
   const landing = read("src/components/Intro.tsx");
-  assert.ok(landing.includes("whitespace-nowrap"), "X GROWTH OS stays on one line");
+  assert.ok(landing.includes("textLength"), "X GROWTH OS is stretched to fit the screen width");
   assert.ok(!landing.includes("text-6xl"), "fixed huge size replaced by fluid clamp");
 });
 
@@ -90,4 +91,15 @@ test("13B/13C: all 11 pages use plain-language titles — no MODULE kickers or s
   for (const here of ["Trend radar", "Competitor intelligence", "Content intelligence", "Draft studio", "Analytics", "Growth strategy", "Research history", "Agent control", "Run all 40 agents", "Scheduled research runs"]) {
     assert.ok(pages.includes(here), `plain-language label missing: ${here}`);
   }
+});
+
+test("16A: login/setup can never be silently skipped — session-only dismissal, fail-visible", () => {
+  const app = read("src/App.tsx");
+  assert.ok(app.includes("sessionStorage.getItem"), "setup dismissal is session-scoped");
+  assert.ok(app.includes("setupSkipped = false"), "blocked storage falls back to SHOWING setup/login");
+  const lock = read("src/components/LockScreen.tsx");
+  assert.ok(lock.includes("sessionStorage.setItem"), "Skip writes session storage only");
+  const intro = read("src/components/Intro.tsx");
+  assert.ok(intro.includes("900"), "tap-to-skip waits for the reveal (no accidental blow-through)");
+  assert.ok(intro.includes("5000"), "failsafe timer guarantees the intro advances");
 });

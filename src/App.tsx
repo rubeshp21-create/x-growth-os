@@ -168,8 +168,8 @@ export default function App() {
   // local password), username/password IS the first screen. With nothing
   // configured yet, show the one-time account-setup screen instead of
   // silently opening the app — skipping is remembered on this device.
-  let setupSkipped = true;
-  try { setupSkipped = localStorage.getItem("xg-setup-skipped") === "1"; } catch { setupSkipped = true; }
+  let setupSkipped = false;
+  try { setupSkipped = sessionStorage.getItem("xg-setup-skipped-session") === "1"; } catch { setupSkipped = false; }
   const needsAuth = !session && (authConfigured(settings) || !setupSkipped);
 
   // Flow (Phase 15): a full-screen X GROWTH OS intro scene plays first,

@@ -45,7 +45,7 @@ export default function LockScreen() {
   };
 
   const skip = () => {
-    try { localStorage.setItem("xg-setup-skipped", "1"); } catch { /* private mode: skip applies this visit only */ }
+    try { sessionStorage.setItem("xg-setup-skipped-session", "1"); } catch { /* storage blocked: skip applies this visit only */ }
     setEntered(true);
   };
 
