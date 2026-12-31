@@ -5,15 +5,19 @@ import { readFileSync } from "node:fs";
 
 const read = (p) => readFileSync(p, "utf8");
 
-test("12A: Landing is static CSS — no canvas particles, no staggered jitter, one CTA", () => {
-  const landing = read("src/components/Landing.tsx");
-  assert.ok(!landing.includes("<canvas"), "canvas particle field must be gone");
-  assert.ok(!landing.includes("getContext"), "no canvas 2d context");
-  assert.ok(!landing.includes("letterSpacing"), "no layout-shifting letter-spacing animation");
-  assert.ok(!landing.includes("EXPLORE COMMAND CENTER"), "duplicate CTA removed");
-  assert.ok(landing.includes("Enter X Growth OS"), "single clear CTA");
-  assert.ok(landing.includes("text-gradient"), "title keeps gradient (Phase 10)");
-  assert.ok(landing.includes("transition-opacity"), "smooth fade-out on enter");
+test("15A: Intro is a CSS-only full-screen scene — no canvas, letter reveal, tap to skip", () => {
+  const intro = read("src/components/Intro.tsx");
+  assert.ok(!intro.includes("<canvas"), "canvas particle field must be gone");
+  assert.ok(!intro.includes("getContext"), "no canvas 2d context");
+  assert.ok(!intro.includes("requestAnimationFrame"), "no per-frame JS loop");
+  assert.ok(intro.includes("X GROWTH OS"), "full-screen brand title");
+  assert.ok(intro.includes("text-gradient"), "title keeps gradient (Phase 10)");
+  assert.ok(intro.includes("intro-letter"), "letter-by-letter reveal classes");
+  assert.ok(intro.includes("TAP TO CONTINUE"), "skip affordance");
+  assert.ok(intro.includes("prefers-reduced-motion"), "reduced-motion short hold");
+  const css = read("src/index.css");
+  assert.ok(css.includes("@keyframes introLetter"), "intro keyframes defined");
+  assert.ok(css.includes("@keyframes introExit"), "exit transition defined");
 });
 
 test("12A: LockScreen is a premium, friendly sign-in (show/hide password, caps hint)", () => {
@@ -29,11 +33,11 @@ test("12A: LockScreen is a premium, friendly sign-in (show/hide password, caps h
 
 test("14A: flow is intro first, then login (Landing gate precedes LockScreen gate)", () => {
   const app = read("src/App.tsx");
-  const landing = app.indexOf("<Landing");
+  const landing = app.indexOf("<Intro");
   const gate = app.indexOf("<LockScreen");
   assert.ok(landing > 0 && gate > landing, "X GROWTH OS intro must come before the login screen");
   assert.ok(app.includes("xg-setup-skipped"), "first-run setup is skippable and remembered");
-  assert.ok(app.includes("Continue to sign in"), "intro CTA announces the sign-in step");
+  assert.ok(app.includes("<Intro onDone="), "intro completion advances the flow");
 });
 
 test("12A: global calm — no infinite sheen loop, larger inputs, sentence-case titles", () => {
@@ -73,7 +77,7 @@ test("13A: fresh installs get a visible create-account screen; title never wraps
   assert.ok(lock.includes("Skip for now"), "quiet skip escape");
   assert.ok(lock.includes("setLocalCredentials"), "setup stores salted-hash local credentials");
   assert.ok(lock.includes("setupMode"), "mode switches on configured state");
-  const landing = read("src/components/Landing.tsx");
+  const landing = read("src/components/Intro.tsx");
   assert.ok(landing.includes("whitespace-nowrap"), "X GROWTH OS stays on one line");
   assert.ok(!landing.includes("text-6xl"), "fixed huge size replaced by fluid clamp");
 });

@@ -5,7 +5,7 @@ import {
   Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut, Bot,
 } from "lucide-react";
 import { useStore } from "./store";
-import Landing from "./components/Landing";
+import Intro from "./components/Intro";
 import LockScreen from "./components/LockScreen";
 import { ProcessMap } from "./components/ProcessMap";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
@@ -172,11 +172,11 @@ export default function App() {
   try { setupSkipped = localStorage.getItem("xg-setup-skipped") === "1"; } catch { setupSkipped = true; }
   const needsAuth = !session && (authConfigured(settings) || !setupSkipped);
 
-  // Flow (Phase 14): always start with the X GROWTH OS intro, then
-  // transition to login when authentication is configured (or account
+  // Flow (Phase 15): a full-screen X GROWTH OS intro scene plays first,
+  // then moves into login when authentication is configured (or account
   // setup is still pending) — sign-out returns to the intro, so the loop
   // is intro -> login -> app every time.
-  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} ctaLabel={needsAuth ? "Continue to sign in" : "Enter X Growth OS"} /></MotionConfig>;
+  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Intro onDone={() => setEntered(true)} /></MotionConfig>;
 
   if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
 

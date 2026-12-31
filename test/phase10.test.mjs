@@ -45,9 +45,9 @@ test("10A: journey bar guides Run -> Review -> Approve -> Publish (manual)", () 
   assert.ok(app.includes('aria-current={i === current ? "step" : undefined}'), "current journey step must be announced");
 });
 
-test("10A: Overview hero uses the premium panel; Landing title is gradient", () => {
+test("10A: Overview hero uses the premium panel; Intro title is gradient", () => {
   assert.ok(readFileSync("src/pages/Pages.tsx", "utf8").includes("panel-primary"), "Overview status panel must be panel-primary");
-  assert.ok(readFileSync("src/components/Landing.tsx", "utf8").includes("text-gradient"), "Landing title must use gradient text");
+  assert.ok(readFileSync("src/components/Intro.tsx", "utf8").includes("text-gradient"), "Intro title must use gradient text");
 });
 
 const procMap = await import(bundle("src/components/ProcessMap.tsx", "procmap"));

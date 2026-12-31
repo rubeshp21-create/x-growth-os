@@ -165,3 +165,27 @@ label.lbl { font-size: 12px; letter-spacing: .01em; color: #a9bcd8; font-weight:
 .reduce-motion .panel-primary::before,
 .reduce-motion .node-pulse-ring { animation: none !important; }
 .reduce-motion .btn-primary::after { display: none; }
+
+/* Phase 15 full-screen intro scene: one-shot, transform/opacity only. */
+@keyframes introLetter {
+  from { opacity: 0; transform: translateY(28px) scale(.97); filter: blur(10px); }
+  to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+.intro-letter { display: inline-block; opacity: 0; animation: introLetter .95s cubic-bezier(.22,1,.36,1) forwards; }
+@keyframes introFadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.intro-fade { opacity: 0; animation: introFadeUp .8s ease-out forwards; }
+@keyframes introLine { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.intro-line { transform: scaleX(0); animation: introLine 1.1s cubic-bezier(.22,1,.36,1) forwards; }
+@keyframes introProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.intro-progress { transform-origin: left; transform: scaleX(0); animation: introProgress 2.3s linear forwards; }
+@keyframes introFrame { from { opacity: 0; } to { opacity: 1; } }
+.intro-frame { opacity: 0; animation: introFrame 1s ease-out .2s forwards; }
+@keyframes introExit { to { opacity: 0; transform: scale(1.05); filter: blur(6px); } }
+.intro-exit { animation: introExit .55s ease-in forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .intro-letter, .intro-fade, .intro-frame { animation: none !important; opacity: 1 !important; }
+  .intro-line { animation: none !important; transform: scaleX(1) !important; }
+  .intro-progress { animation: none !important; transform: scaleX(1) !important; }
+}
+.reduce-motion .intro-letter, .reduce-motion .intro-fade, .reduce-motion .intro-frame { animation: none !important; opacity: 1 !important; }
+.reduce-motion .intro-line, .reduce-motion .intro-progress { animation: none !important; transform: scaleX(1) !important; }
