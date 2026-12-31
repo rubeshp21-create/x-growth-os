@@ -392,3 +392,11 @@ Verification: TS tests 80/80, `tsc` clean, production build clean.
   functionality, handlers, and provenance labels unchanged.
 
 Verification: TS tests 82/82, `tsc` clean, production build clean.
+
+## Phase 14 — intro → login flow
+
+The app now always starts with the calm X GROWTH OS intro screen, then
+transitions smoothly (fade-out/fade-in) to the sign-in page when
+authentication is configured or first-run setup is pending. The intro
+button reads "Continue to sign in" in that case. Signing out returns to
+the intro, so the loop is intro → login → app every time.
