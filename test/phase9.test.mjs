@@ -49,7 +49,7 @@ test("9A: auth header plumbing reaches every engine client and the Settings UI",
     assert.ok(text.includes("engineAuthHeaders"), `${f} must attach the auth header`);
   }
   const pages2 = readFileSync("src/pages/Pages2.tsx", "utf8");
-  assert.ok(pages2.includes("ENGINE ACCESS TOKEN"), "Settings must expose the token field");
+  assert.ok(pages2.includes("Engine access token"), "Settings must expose the token field");
   assert.ok(pages2.includes("settings.engineToken"), "Settings token field must bind to settings.engineToken");
   const store = readFileSync("src/store.ts", "utf8");
   assert.ok((store.match(/engineToken/g) ?? []).length >= 8, "store must pass the token at every engine call site");
@@ -143,7 +143,7 @@ test("9C: rejected engine token and rejected Supabase key are reported distinctl
 
 test("9C: Settings renders the diagnostics panel wired to runDiagnostics", () => {
   const pages2 = readFileSync("src/pages/Pages2.tsx", "utf8");
-  assert.ok(pages2.includes("CONNECTION DIAGNOSTICS"), "panel heading missing");
+  assert.ok(pages2.includes("Connection diagnostics"), "panel heading missing");
   assert.ok(pages2.includes("runDiagnostics"), "panel must call runDiagnostics");
   assert.ok(!pages2.includes("engineToken} ms"), "token value must never be rendered");
 });

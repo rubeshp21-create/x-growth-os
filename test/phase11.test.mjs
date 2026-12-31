@@ -32,7 +32,7 @@ test("11A: GitHub research cycle is scheduled daily; Settings exposes status pan
   const wf = readFileSync(".github/workflows/research-cycle.yml", "utf8");
   assert.ok(wf.includes('cron: "0 3 * * *"'), "daily cron missing from research-cycle");
   const pages2 = readFileSync("src/pages/Pages2.tsx", "utf8");
-  assert.ok(pages2.includes("SCHEDULED RESEARCH RUNS"), "Settings schedule panel missing");
+  assert.ok(pages2.includes("Scheduled research runs"), "Settings schedule panel missing");
   assert.ok(pages2.includes("/schedule"), "panel must read engine /schedule status");
   assert.ok(pages2.includes("never publish"), "panel must state scheduled runs never publish");
 });
@@ -86,7 +86,7 @@ test("11B: run report markdown and jobs/approvals CSVs carry provenance + counts
 
 test("11B: History page wires the richer export buttons", () => {
   const pages2 = readFileSync("src/pages/Pages2.tsx", "utf8");
-  for (const label of ["EXPORT TRENDS CSV (SCORED)", "EXPORT RUNS CSV", "EXPORT AGENT JOBS CSV", "EXPORT APPROVALS CSV", "RUN REPORT (.MD)"]) {
+  for (const label of ["Export backup JSON", "Drafts CSV", "Trends CSV (scored)", "Runs CSV", "Agent jobs CSV", "Approvals CSV", "Run report (.md)"]) {
     assert.ok(pages2.includes(label), `missing ${label}`);
   }
   assert.ok(pages2.includes("drafts.filter((d) => d.runId === latest.id)"), "report scoped to latest run drafts");

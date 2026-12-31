@@ -76,3 +76,13 @@ test("13A: fresh installs get a visible create-account screen; title never wraps
   assert.ok(landing.includes("whitespace-nowrap"), "X GROWTH OS stays on one line");
   assert.ok(!landing.includes("text-6xl"), "fixed huge size replaced by fluid clamp");
 });
+
+test("13B/13C: all 11 pages use plain-language titles — no MODULE kickers or shouty CTAs", () => {
+  const pages = read("src/pages/Pages.tsx") + read("src/pages/Pages2.tsx") + read("src/pages/Agents.tsx");
+  for (const gone of ["MODULE B", "MODULE C", "MODULE D + E", "MODULE F", "MODULE G", "MODULE H", "RESEARCH LEDGER", "SYSTEM INTERFACES", "CONFIGURATION", "APPROVE FOR MANUAL POSTING", "START FULL WORKFLOW", "ONE-BUTTON AUTOMATION", "EXECUTION MODES", "COMPARISON MATRIX"]) {
+    assert.ok(!pages.includes(gone), `shouty label still present: ${gone}`);
+  }
+  for (const here of ["Trend radar", "Competitor intelligence", "Content intelligence", "Draft studio", "Analytics", "Growth strategy", "Research history", "Agent control", "Run all 40 agents", "Scheduled research runs"]) {
+    assert.ok(pages.includes(here), `plain-language label missing: ${here}`);
+  }
+});
