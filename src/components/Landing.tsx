@@ -9,7 +9,7 @@ import { ArrowRight, Radar, ShieldCheck, Sparkles } from "lucide-react";
  * is fully static CSS (zero per-frame JS): one gentle fade-up on mount and
  * a short fade-out when entering, transform/opacity only.
  */
-export default function Landing({ onEnter }: { onEnter: () => void }) {
+export default function Landing({ onEnter, ctaLabel = "Enter X Growth OS" }: { onEnter: () => void; ctaLabel?: string }) {
   const [leaving, setLeaving] = useState(false);
   const enter = () => {
     if (leaving) return;
@@ -44,7 +44,7 @@ export default function Landing({ onEnter }: { onEnter: () => void }) {
         </p>
 
         <button onClick={enter} className="btn-primary px-8 py-4 mt-9 text-sm flex items-center gap-2">
-          Enter X Growth OS <ArrowRight size={16} />
+          {ctaLabel} <ArrowRight size={16} />
         </button>
 
         <div className="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-xs text-slate-400">

@@ -170,9 +170,15 @@ export default function App() {
   // silently opening the app — skipping is remembered on this device.
   let setupSkipped = true;
   try { setupSkipped = localStorage.getItem("xg-setup-skipped") === "1"; } catch { setupSkipped = true; }
-  if (!session && (authConfigured(settings) || !setupSkipped)) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
+  const needsAuth = !session && (authConfigured(settings) || !setupSkipped);
 
-  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
+  // Flow (Phase 14): always start with the X GROWTH OS intro, then
+  // transition to login when authentication is configured (or account
+  // setup is still pending) — sign-out returns to the intro, so the loop
+  // is intro -> login -> app every time.
+  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} ctaLabel={needsAuth ? "Continue to sign in" : "Enter X Growth OS"} /></MotionConfig>;
+
+  if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics

@@ -27,12 +27,13 @@ test("12A: LockScreen is a premium, friendly sign-in (show/hide password, caps h
   assert.ok(lock.includes("panel-primary"), "premium panel treatment");
 });
 
-test("12A: auth gate routes to login BEFORE the landing page", () => {
+test("14A: flow is intro first, then login (Landing gate precedes LockScreen gate)", () => {
   const app = read("src/App.tsx");
-  const gate = app.indexOf("<LockScreen");
   const landing = app.indexOf("<Landing");
-  assert.ok(gate > 0 && landing > gate, "username/password must be the first screen when auth is configured");
+  const gate = app.indexOf("<LockScreen");
+  assert.ok(landing > 0 && gate > landing, "X GROWTH OS intro must come before the login screen");
   assert.ok(app.includes("xg-setup-skipped"), "first-run setup is skippable and remembered");
+  assert.ok(app.includes("Continue to sign in"), "intro CTA announces the sign-in step");
 });
 
 test("12A: global calm — no infinite sheen loop, larger inputs, sentence-case titles", () => {
