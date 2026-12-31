@@ -289,3 +289,31 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   Run workflow**, download the APK artifact, sideload. Signing-secret
   setup (one-time, optional for personal use):
   [`docs/ANDROID.md`](docs/ANDROID.md).
+
+---
+
+## 40-Agent Upgrade — Phase 9: remote access, CI polish, diagnostics & UX
+
+- **9A — Remote engine access:** device-only **Engine access token**
+  setting (Settings). When the engine runs with `XGROWTH_API_TOKEN` set
+  (e.g. `--host 0.0.0.0` on a LAN), the app sends `X-Growth-OS-Token`
+  on every engine call including SSE streams. The token is stripped
+  from backups and never synced. Setup guide:
+  [`docs/REMOTE_ENGINE.md`](docs/REMOTE_ENGINE.md). (Also fixed a latent
+  contract bug: `/integrations` now returns the camelCase `xApi` shape
+  the frontend always expected.)
+- **9B — CI & release polish:** new web CI workflow runs typecheck +
+  tests + production build on every push/PR; Pages deploy is now
+  lockfile-exact (`npm ci`); the research-cycle workflow is artifact-only
+  with `contents: read` (its commit-back targeted the gitignored `data/`
+  dir and could never land — removed).
+- **9C — Connection diagnostics:** Settings → **Connection Diagnostics**
+  runs live read-only checks — engine health/version, token acceptance,
+  X API / RSS / AI status *as reported by the engine* (credentials never
+  enter the frontend), and Supabase reachability + DB schema version —
+  with plain-language next steps per row.
+- **9D — UX & performance polish:** secondary modules (Agents, Pages2
+  views, Radar/Competitors/Content/Draft Studio) are lazy-loaded chunks
+  (initial JS 184K → 62K); the in-app reduced-motion setting now also
+  gates framer-motion via `MotionConfig`; skip-to-content link,
+  `:focus-visible` ring, and accessible names on collapsed-nav buttons.
