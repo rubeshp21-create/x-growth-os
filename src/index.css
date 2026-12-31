@@ -197,3 +197,23 @@ label.lbl { font-size: 12px; letter-spacing: .01em; color: #a9bcd8; font-weight:
 .flow-dash { stroke-dasharray: 0.8 4.2; animation: flowDash 3s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .process-flow { display: none; } }
 .reduce-motion .process-flow { display: none; }
+
+/* Phase 20 glowing brand: gradient text with a layered neon halo.
+   Used by the intro title echoes and every in-app "X GROWTH OS" brand. */
+.brand-text {
+  background: linear-gradient(92deg, #a5f3fc 0%, #22d3ee 40%, #818cf8 75%, #c4b5fd 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 10px rgba(34,211,238,.45)) drop-shadow(0 0 24px rgba(129,140,248,.28));
+}
+@keyframes haloPulse { from { opacity: .32; } to { opacity: .58; } }
+.intro-halo { opacity: .32; filter: blur(12px); animation: haloPulse 3.4s ease-in-out infinite alternate; }
+@keyframes sparkleTwinkle { 0%, 100% { opacity: 0; transform: scale(.4); } 50% { opacity: 1; transform: scale(1); } }
+.intro-spark { animation: sparkleTwinkle 2.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .intro-halo { animation: none; opacity: .45; }
+  .intro-spark { display: none; }
+}
+.reduce-motion .intro-halo { animation: none; opacity: .45; }
+.reduce-motion .intro-spark { display: none; }

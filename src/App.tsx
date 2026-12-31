@@ -197,8 +197,8 @@ export default function App() {
       {/* Sidebar (desktop) */}
       <aside className={`hidden lg:flex flex-col fixed inset-y-0 left-0 z-40 border-r border-line bg-[#070a13]/95 backdrop-blur transition-all ${collapsed ? "w-[68px]" : "w-64"}`}>
         <div className="flex items-center gap-3 px-4 h-16 border-b border-line">
-          <div className="w-9 h-9 shrink-0 border border-cyan-400/50 flex items-center justify-center font-display font-black text-cyan-300 shadow-glow">X</div>
-          {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm">X GROWTH OS</div><div className="text-[11px] text-slate-500">Intelligence command center</div></div>}
+          <div className="w-9 h-9 shrink-0 rounded-[10px] bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center font-display font-black text-white shadow-[0_0_18px_rgba(34,211,238,.5)]">X</div>
+          {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm brand-text">X GROWTH OS</div><div className="text-[11px] text-slate-500">Intelligence command center</div></div>}
           <button onClick={() => setCollapsed(!collapsed)} className="ml-auto text-slate-500 hover:text-white" aria-label="Toggle sidebar">{collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}</button>
         </div>
         <nav className="flex-1 overflow-y-auto p-3 space-y-1" aria-label="Primary">
@@ -233,8 +233,8 @@ export default function App() {
       <div className={`lg:pl-64 ${collapsed ? "lg:!pl-[68px]" : ""} transition-all`}>
         <header className="sticky top-0 z-30 h-16 border-b border-line bg-[#060913]/90 backdrop-blur flex items-center gap-3 px-4 md:px-6">
           <div className="lg:hidden flex items-center gap-2">
-            <div className="w-8 h-8 border border-cyan-400/50 flex items-center justify-center font-display font-black text-cyan-300 text-sm">X</div>
-            <span className="font-display tracking-[0.2em] text-xs">X GROWTH OS</span>
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center font-display font-black text-white text-sm shadow-[0_0_14px_rgba(34,211,238,.5)]">X</div>
+            <span className="font-display tracking-[0.2em] text-xs brand-text">X GROWTH OS</span>
           </div>
           <div className="hidden lg:block text-[10px] font-mono tracking-[0.3em] text-slate-500">
             {NAV.find((n) => n.id === view)?.label.toUpperCase()} <span className="text-slate-700 mx-2">/</span> <span className="text-emerald-300">●</span> RUST ENGINE · DEMO ADAPTERS
@@ -267,7 +267,7 @@ export default function App() {
             </motion.div>
           </AnimatePresence>
           <footer className="mt-10 text-center text-[10px] font-mono tracking-[0.25em] text-slate-600">
-            X GROWTH OS · UNDERSTAND THE CONVERSATION. OWN THE ATTENTION. · NO AUTOMATED PUBLISHING
+            <span className="brand-text font-display">X GROWTH OS</span> · UNDERSTAND THE CONVERSATION. OWN THE ATTENTION. · NO AUTOMATED PUBLISHING
           </footer>
         </main>
       </div>
