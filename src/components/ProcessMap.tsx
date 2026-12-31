@@ -13,8 +13,10 @@ export interface MapStage {
  * The 10-stage intelligence cycle rendered as a serpentine journey path:
  * a dim track with a glowing gradient fill that advances as stages
  * complete, and status-coded nodes (completed / running (pulsing) /
- * partial / failed / pending). Pure SVG + CSS transform/opacity
- * animations — no canvas, no per-frame JS — so it stays smooth on
+ * partial / failed / pending). While a stage is running, a stream of
+ * light packets flows along the path into the stages (Phase 17A):
+ * CSS dash motion + SVG animateMotion, hidden under reduced motion.
+ * Pure SVG + CSS — no canvas, no per-frame JS — so it stays smooth on
  * modest hardware, and the pulse is disabled under reduced motion
  * (see index.css `.node-pulse-ring` kill rules).
  */
@@ -76,6 +78,7 @@ export function ProcessMap({ stages, compact = false }: { stages: MapStage[]; co
   const path = buildSmoothPath(NODE_POINTS);
   const pct = stageFraction(stages);
   const done = stages.filter((s) => s.status === "COMPLETED" || s.status === "PARTIALLY COMPLETED").length;
+  const running = stages.some((s) => s.status === "RUNNING");
   const summary = stages.length
     ? `Pipeline progress: ${done} of ${stages.length} stages complete`
     : "Pipeline not started";
@@ -103,6 +106,17 @@ export function ProcessMap({ stages, compact = false }: { stages: MapStage[]; co
             strokeDasharray={`${Math.round(pct * 100)} 100`}
             style={{ filter: "drop-shadow(0 0 5px rgba(34,211,238,.75))", transition: "stroke-dasharray .7s ease" }}
           />
+          {running && (
+            <g className="process-flow">
+              <path d={path} fill="none" pathLength={100} stroke="#67e8f9" strokeWidth={2.2} vectorEffect="non-scaling-stroke" strokeLinecap="round" className="flow-dash" />
+              {[0, 1, 2].map((i) => (
+                <circle key={i} r={1.3} fill="#cffafe" style={{ filter: "drop-shadow(0 0 3px rgba(103,232,249,.95))" }}>
+                  <animateMotion dur="3s" begin={`${i}s`} repeatCount="indefinite" path={path} />
+                  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.07;0.93;1" dur="3s" begin={`${i}s`} repeatCount="indefinite" />
+                </circle>
+              ))}
+            </g>
+          )}
         </svg>
 
         {NODE_POINTS.map((pt, i) => {

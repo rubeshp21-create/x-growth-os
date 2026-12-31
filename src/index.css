@@ -189,3 +189,11 @@ label.lbl { font-size: 12px; letter-spacing: .01em; color: #a9bcd8; font-weight:
 }
 .reduce-motion .intro-letter, .reduce-motion .intro-fade, .reduce-motion .intro-frame { animation: none !important; opacity: 1 !important; }
 .reduce-motion .intro-line, .reduce-motion .intro-progress { animation: none !important; transform: scaleX(1) !important; }
+
+/* Phase 17A process flow: a stream of light travelling the pipeline path
+   while a cycle runs (CSS dash motion + SVG animateMotion packets).
+   Period 5.0 over pathLength 100 keeps the dash loop seamless. */
+@keyframes flowDash { to { stroke-dashoffset: -100; } }
+.flow-dash { stroke-dasharray: 0.8 4.2; animation: flowDash 3s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .process-flow { display: none; } }
+.reduce-motion .process-flow { display: none; }
