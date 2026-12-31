@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   x-growth-os-engine run [--input pipeline-input.json] [--output result.json] [--fast] [--drafts N]
-//!   x-growth-os-engine serve [--host 0.0.0.0] [--port 8000]
+//!   x-growth-os-engine serve [--host 127.0.0.1] [--port 8000]
 //!   x-growth-os-engine --version
 //!
 //! `run` executes the 10-stage Overview automation workflow exactly as the
@@ -39,7 +39,8 @@ RUN OPTIONS:
   --drafts N      Drafts to generate (default 8).
 
 SERVE OPTIONS:
-  --host ADDR     Bind address (default 0.0.0.0)
+  --host ADDR     Bind address (default 127.0.0.1 — loopback only;
+                         0.0.0.0 exposes the engine to your network: set XGROWTH_API_TOKEN first)
   --port N        Bind port (default 8000, env PORT)
   Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
@@ -239,7 +240,7 @@ fn cmd_agents(args: &[String]) -> ExitCode {
 fn cmd_serve(args: &[String]) -> ExitCode {
     let host = flag_value(args, "--host")
         .or_else(|| std::env::var("HOST").ok())
-        .unwrap_or_else(|| "0.0.0.0".into());
+        .unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = flag_value(args, "--port")
         .or_else(|| std::env::var("PORT").ok())
         .and_then(|p| p.parse().ok())

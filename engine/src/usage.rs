@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use crate::util::now_iso;
+use crate::util::{lock_recover, now_iso};
 
 #[derive(Debug, Clone)]
 pub struct UsageEntry {
@@ -91,7 +91,7 @@ impl UsageLedger {
     /// the minimum positive value among existing and requested caps.
     /// Caps can therefore only lower during a run, never raise past env.
     pub fn tighten_caps(&self, daily_usd: f64, monthly_usd: f64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock_recover(&self.inner);
         if daily_usd > 0.0 {
             inner.daily_cap = if inner.daily_cap > 0.0 { inner.daily_cap.min(daily_usd) } else { daily_usd };
         }
@@ -101,7 +101,7 @@ impl UsageLedger {
     }
 
     pub fn caps(&self) -> (f64, f64) {
-        let inner = self.inner.lock().unwrap();
+        let inner = lock_recover(&self.inner);
         (inner.daily_cap, inner.monthly_cap)
     }
 
@@ -120,14 +120,14 @@ impl UsageLedger {
     /// True when spending `estimated_usd` more would exceed a configured cap.
     pub fn would_exceed(&self, estimated_usd: f64) -> bool {
         if estimated_usd <= 0.0 { return false; }
-        let inner = self.inner.lock().unwrap();
+        let inner = lock_recover(&self.inner);
         let (today, month, _) = Self::totals_locked(&inner);
         (inner.daily_cap > 0.0 && today + estimated_usd > inner.daily_cap)
             || (inner.monthly_cap > 0.0 && month + estimated_usd > inner.monthly_cap)
     }
 
     pub fn record(&self, provider: &str, agent_id: Option<u8>, endpoint: &str, units: i64, cost_usd: f64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock_recover(&self.inner);
         inner.entries.push(UsageEntry {
             ts: now_iso(),
             provider: provider.to_string(),
@@ -145,7 +145,7 @@ impl UsageLedger {
     }
 
     pub fn summary(&self) -> UsageSummary {
-        let inner = self.inner.lock().unwrap();
+        let inner = lock_recover(&self.inner);
         let (today, month, total) = Self::totals_locked(&inner);
         let mut by: Vec<ProviderTotal> = Vec::new();
         for e in &inner.entries {

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::usage::UsageLedger;
+use crate::util::lock_recover;
 
 pub const DEFAULT_FEEDS: &[&str] = &[
     "https://news.ycombinator.com/rss",
@@ -181,7 +182,7 @@ pub fn fetch_news(ledger: &UsageLedger, agent_id: Option<u8>, limit: usize) -> R
     let feeds = effective_feeds();
     let key = feeds.join(",");
     {
-        let cache = news_cache().lock().unwrap();
+        let cache = lock_recover(news_cache());
         if let Some((at, items)) = cache.get(&key) {
             if at.elapsed() < Duration::from_secs(30 * 60) {
                 return Ok(items.iter().take(limit).cloned().collect());
@@ -215,7 +216,7 @@ pub fn fetch_news(ledger: &UsageLedger, agent_id: Option<u8>, limit: usize) -> R
         return Err(format!("No RSS items fetched ({})", errors.join("; ")));
     }
     ledger.record("rss", agent_id, "GET feeds", all.len() as i64, 0.0);
-    news_cache().lock().unwrap().insert(key, (Instant::now(), all.clone()));
+    lock_recover(news_cache()).insert(key, (Instant::now(), all.clone()));
     Ok(all.into_iter().take(limit).collect())
 }
 

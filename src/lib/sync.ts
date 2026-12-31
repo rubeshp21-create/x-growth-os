@@ -168,7 +168,7 @@ async function syncCollection<T extends { id: string }>(
     cfg,
     token,
     opts.table,
-    `owner_id=eq.${ownerId}&select=client_id,payload,status,updated_at&order=updated_at.desc&limit=1000`
+    `owner_id=eq.${encodeURIComponent(ownerId)}&select=client_id,payload,status,updated_at&order=updated_at.desc&limit=1000`
   );
   const remoteItems = remoteRows
     .map((r) => r.payload)
@@ -270,7 +270,7 @@ export async function syncAll(
       status: null,
       updated_at: isoOf(parseTs(snap.settings.updatedAt)),
     }], "owner_id,client_id");
-    const rows = await restSelect<Row>(cfg, token, "settings", `owner_id=eq.${ownerId}&client_id=eq.owner-settings&select=client_id,payload,status,updated_at&limit=1`);
+    const rows = await restSelect<Row>(cfg, token, "settings", `owner_id=eq.${encodeURIComponent(ownerId)}&client_id=eq.owner-settings&select=client_id,payload,status,updated_at&limit=1`);
     const remoteSettings = (rows[0]?.payload ?? null) as AppSettings | null;
     out.settings = mergeSettings(snap.settings, remoteSettings);
     collections.push({ table: "settings", pushed: 1, pulled: rows.length ? 1 : 0, merged: 1, conflicts: 0 });

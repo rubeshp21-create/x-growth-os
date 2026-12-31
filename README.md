@@ -248,3 +248,24 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   `schema_versions`), so migrations can be confirmed at a glance, with
   a reminder to export a pre-migration backup first.
 - Rollback drill: [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).
+
+---
+
+## 40-Agent Upgrade — Phase 7: security & regression pass
+
+- **Engine hardening:** 16 MiB request-body cap (oversized bodies refused
+  before reading), poison-recovering locks (`lock_recover`) so a panicked
+  handler can no longer cascade failures, constant-time API-token
+  comparison, invalid-JSON backup imports rejected with 400, and the
+  default bind is now **127.0.0.1** (loopback) instead of `0.0.0.0`.
+  Vite dev/preview servers likewise default to loopback
+  (`XGROWTH_DEV_HOST=0.0.0.0` opts into LAN exposure).
+- **Dependency cleanup:** removed the unused (and advisory-flagged)
+  `react-router-dom`; upgraded Vite to **8.4.6** (+ plugin-react 6);
+  Capacitor pinned to **7.6.11** with `tar` overridden to patched v8.
+  **`npm audit` reports 0 vulnerabilities.** GitHub Actions now use
+  Node 22.
+- **Requirements note:** dev/build needs **Node ≥ 20.19 or 22 LTS**
+  (Vite 8); the Rust engine is unaffected (static binary).
+- Full audit trail, verified-sound areas, accepted residual risks, and
+  the operator checklist: [`docs/SECURITY.md`](docs/SECURITY.md).

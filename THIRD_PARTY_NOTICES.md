@@ -16,6 +16,7 @@ texts ship with each package in `node_modules/` / the Cargo registry cache.
 | clsx | MIT |
 | @capacitor/core, @capacitor/android (@capacitor/cli dev) | MIT |
 | vite, @vitejs/plugin-react (dev) | MIT |
+| tar (dev, via @capacitor/cli — npm override to v8) | MIT |
 | typescript (dev) | Apache-2.0 |
 | tailwindcss, postcss, autoprefixer (dev) | MIT |
 | @types/react, @types/react-dom (dev) | MIT |

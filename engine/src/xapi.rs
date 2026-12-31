@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::types::{DataProvenance, Trend, TrendCategory};
 use crate::usage::UsageLedger;
-use crate::util::{clamp100, now_iso, uid};
+use crate::util::{clamp100, lock_recover, now_iso, uid};
 
 pub const POST_READ_USD: f64 = 0.005;
 pub const USER_READ_USD: f64 = 0.010;
@@ -57,7 +57,7 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, String)>> {
 }
 
 fn cache_get(key: &str, ttl: Duration) -> Option<String> {
-    let map = cache().lock().unwrap();
+    let map = lock_recover(cache());
     match map.get(key) {
         Some((at, body)) if at.elapsed() < ttl => Some(body.clone()),
         _ => None,
@@ -65,7 +65,7 @@ fn cache_get(key: &str, ttl: Duration) -> Option<String> {
 }
 
 fn cache_put(key: &str, body: &str) {
-    cache().lock().unwrap().insert(key.to_string(), (Instant::now(), body.to_string()));
+    lock_recover(cache()).insert(key.to_string(), (Instant::now(), body.to_string()));
 }
 
 // --------------------------------------------------------------------- http

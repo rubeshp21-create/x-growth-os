@@ -20,4 +20,6 @@ engine/target/
 !.env.example
 *.bundle
 *.backup.json
+*backup*.json
+backups/
 supabase/.env.local

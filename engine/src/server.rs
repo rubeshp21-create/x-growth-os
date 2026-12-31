@@ -42,7 +42,7 @@ use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
 use crate::scoring::score_trend;
 use crate::types::{Draft, PipelineInput, ResearchRun, Weights};
-use crate::util::now_iso;
+use crate::util::{lock_recover, now_iso};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -124,6 +124,12 @@ impl Request {
     }
 }
 
+/// Hard cap on request body size (16 MiB — generous for backup imports
+/// with large histories). Bodies declared larger are refused by dropping
+/// the connection before any body bytes are read, so a hostile or buggy
+/// client cannot exhaust memory with a huge Content-Length.
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 fn read_request(stream: &mut TcpStream) -> Option<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
     let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
@@ -164,6 +170,9 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
             }
             headers.push((k.trim().to_string(), v));
         }
+    }
+    if content_length > MAX_BODY_BYTES {
+        return None; // declared body over the cap — refuse before reading it
     }
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
@@ -221,7 +230,18 @@ fn json_response(stream: &mut TcpStream, state: &EngineState, code: u16, reason:
 fn authorized(req: &Request, state: &EngineState) -> bool {
     match &state.token {
         None => true,
-        Some(t) => req.header("x-growth-os-token") == Some(t.as_str()),
+        Some(t) => {
+            let given = req.header("x-growth-os-token").unwrap_or("");
+            // Constant-time comparison (lengths may leak; contents must not).
+            let (a, b) = (given.as_bytes(), t.as_bytes());
+            let mut diff = (a.len() ^ b.len()) as u8;
+            for i in 0..a.len().max(b.len()) {
+                let x = a.get(i).copied().unwrap_or(0);
+                let y = b.get(i).copied().unwrap_or(0);
+                diff |= x ^ y;
+            }
+            diff == 0
+        }
     }
 }
 
@@ -335,11 +355,11 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             }
         }
         ("GET", "/runs") => {
-            let runs = state.runs.lock().unwrap();
+            let runs = lock_recover(&state.runs);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*runs).unwrap_or(Value::Null))
         }
         ("GET", "/drafts") => {
-            let drafts = state.drafts.lock().unwrap();
+            let drafts = lock_recover(&state.drafts);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*drafts).unwrap_or(Value::Null))
         }
         ("POST", "/runs/cancel") => {
@@ -369,19 +389,19 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             json_response(&mut stream, state, 200, "OK", &json!({"paused": false}))
         }
         ("GET", "/agents/jobs") => {
-            let jobs = state.jobs.lock().unwrap();
+            let jobs = lock_recover(&state.jobs);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*jobs).unwrap_or(Value::Null))
         }
         ("GET", "/approvals") => {
-            let approvals = state.approvals.lock().unwrap();
+            let approvals = lock_recover(&state.approvals);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*approvals).unwrap_or(Value::Null))
         }
         ("POST", "/approvals/decide") => handle_decide(&mut stream, state, &req),
         ("GET", "/backup") => {
-            let runs = state.runs.lock().unwrap().clone();
-            let drafts = state.drafts.lock().unwrap().clone();
-            let jobs = state.jobs.lock().unwrap().clone();
-            let approvals = state.approvals.lock().unwrap().clone();
+            let runs = lock_recover(&state.runs).clone();
+            let drafts = lock_recover(&state.drafts).clone();
+            let jobs = lock_recover(&state.jobs).clone();
+            let approvals = lock_recover(&state.approvals).clone();
             let value = backup_value(&runs, &drafts, &jobs, &approvals, &state.ledger.summary());
             json_response(&mut stream, state, 200, "OK", &value)
         }
@@ -520,16 +540,19 @@ fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Req
     // Persist job + pending approvals + drafts in the in-memory store.
     {
         let new_approvals: Vec<Approval> = job.approvals.clone();
-        if let Ok(mut store) = state.approvals.lock() {
+        {
+            let mut store = lock_recover(&state.approvals);
             let mut all = new_approvals;
             all.extend(store.drain(..));
             *store = all;
         }
-        if let Ok(mut jobs) = state.jobs.lock() {
+        {
+            let mut jobs = lock_recover(&state.jobs);
             jobs.insert(0, job.clone());
             jobs.truncate(20);
         }
-        if let Ok(mut store) = state.drafts.lock() {
+        {
+            let mut store = lock_recover(&state.drafts);
             let mut all: Vec<Draft> = job.drafts.clone();
             all.extend(store.drain(..));
             *store = all;
@@ -546,7 +569,7 @@ fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request
     if id.is_empty() || !matches!(decision.as_str(), "approve" | "reject") {
         return json_response(stream, state, 400, "Bad Request", &json!({"detail": "Expected { id, decision: approve|reject }."}));
     }
-    let mut approvals = state.approvals.lock().unwrap();
+    let mut approvals = lock_recover(&state.approvals);
     match approvals.iter_mut().find(|a| a.id == id) {
         Some(ap) => {
             if ap.status != "pending" {
@@ -623,6 +646,9 @@ fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &
             "detail": "A run is in progress — wait for it to finish before importing a backup."
         }));
     }
+    if !req.body.is_empty() && serde_json::from_slice::<Value>(&req.body).is_err() {
+        return json_response(stream, state, 400, "Bad Request", &json!({"detail": "Request body is not valid JSON."}));
+    }
     let body = req.body_json();
     let parse_all = |label: &str| -> Result<Vec<Value>, (u16, String)> {
         match body.get(label) {
@@ -653,10 +679,10 @@ fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &
         Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
     };
     let (mut runs, mut drafts, mut jobs, mut approvals) = (
-        state.runs.lock().unwrap(),
-        state.drafts.lock().unwrap(),
-        state.jobs.lock().unwrap(),
-        state.approvals.lock().unwrap(),
+        lock_recover(&state.runs),
+        lock_recover(&state.drafts),
+        lock_recover(&state.jobs),
+        lock_recover(&state.approvals),
     );
     *runs = merge_new_first(std::mem::take(&mut *runs), runs_in, |r| r.id.clone());
     *drafts = merge_new_first(std::mem::take(&mut *drafts), drafts_in, |d| d.id.clone());
@@ -742,5 +768,39 @@ mod backup_tests {
         let incoming = vec!["b".to_string(), "c".to_string()];
         let merged = merge_new_first(existing, incoming, |s| s.clone());
         assert_eq!(merged, vec!["b".to_string(), "c".to_string(), "a".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn read_request_rejects_oversized_body_without_reading_it() {
+        let (mut client, mut server) = loopback_pair();
+        client
+            .write_all(b"POST /backup/import HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n")
+            .unwrap();
+        // No body is ever sent: with the cap, read_request must refuse
+        // immediately instead of blocking for (or buffering) the body.
+        assert!(read_request(&mut server).is_none());
+    }
+
+    #[test]
+    fn read_request_parses_small_body() {
+        let (mut client, mut server) = loopback_pair();
+        client
+            .write_all(b"POST /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
+            .unwrap();
+        let req = read_request(&mut server).expect("valid request must parse");
+        assert_eq!(req.body, b"hello");
     }
 }
