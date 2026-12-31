@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   BarChart3, BrainCircuit, ClipboardList, Crosshair, Home, LayoutDashboard, Plug2, Radar,
   Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut, Bot,
@@ -8,9 +8,21 @@ import { useStore } from "./store";
 import Landing from "./components/Landing";
 import LockScreen from "./components/LockScreen";
 import { authConfigured } from "./lib/supabase";
-import { Competitors, Content, DraftStudio, Overview, Radar as RadarPage } from "./pages/Pages";
-import { Analytics, History, Integrations, Settings, Strategy } from "./pages/Pages2";
-import { Agents } from "./pages/Agents";
+import { Overview } from "./pages/Pages";
+
+// Lazy per-module chunks (Phase 9D): first paint loads only the shell +
+// Overview; each secondary module downloads on first visit. Named-export
+// adapters satisfy React.lazy's default-export contract.
+const RadarPage = lazy(() => import("./pages/Pages").then((m) => ({ default: m.Radar })));
+const Competitors = lazy(() => import("./pages/Pages").then((m) => ({ default: m.Competitors })));
+const Content = lazy(() => import("./pages/Pages").then((m) => ({ default: m.Content })));
+const DraftStudio = lazy(() => import("./pages/Pages").then((m) => ({ default: m.DraftStudio })));
+const Analytics = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.Analytics })));
+const Strategy = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.Strategy })));
+const History = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.History })));
+const Integrations = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.Integrations })));
+const Settings = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.Settings })));
+const Agents = lazy(() => import("./pages/Agents").then((m) => ({ default: m.Agents })));
 
 const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -81,18 +93,20 @@ export default function App() {
 
   const startCycle = () => { setEntered(true); void initiate(); };
 
-  if (!entered) return <Landing onEnter={() => setEntered(true)} />;
+  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
 
   // Single-owner gate: when authentication is configured (Supabase or local
   // device password) there is no guest access to the dashboard.
-  if (authConfigured(settings) && !session) return <LockScreen />;
+  if (authConfigured(settings) && !session) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics
     : view === "strategy" ? Strategy : view === "history" ? History : view === "integrations" ? Integrations : view === "agents" ? Agents : Settings;
 
   return (
+    <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}>
     <div className="min-h-screen bg-obsidian grid-bg">
+      <a href="#main-content" className="skip-link">Skip to content</a>
       {/* Sidebar (desktop) */}
       <aside className={`hidden lg:flex flex-col fixed inset-y-0 left-0 z-40 border-r border-line bg-[#070a13]/95 backdrop-blur transition-all ${collapsed ? "w-[68px]" : "w-64"}`}>
         <div className="flex items-center gap-3 px-4 h-16 border-b border-line">
@@ -105,7 +119,7 @@ export default function App() {
             const Icon = n.icon;
             const active = view === n.id;
             return (
-              <button key={n.id} onClick={() => setView(n.id)} className={`w-full flex items-center gap-3 px-3 py-2.5 text-left text-[13px] rounded-sm border ${active ? "border-cyan-400/50 bg-cyan-400/10 text-white shadow-glow" : "border-transparent text-slate-400 hover:text-white hover:bg-white/5"}`}>
+              <button key={n.id} onClick={() => setView(n.id)} aria-label={n.label} title={n.label} className={`w-full flex items-center gap-3 px-3 py-2.5 text-left text-[13px] rounded-sm border ${active ? "border-cyan-400/50 bg-cyan-400/10 text-white shadow-glow" : "border-transparent text-slate-400 hover:text-white hover:bg-white/5"}`}>
                 <Icon size={17} className={active ? "text-cyan-300" : ""} />
                 {!collapsed && <span className="flex-1">{n.label}</span>}
                 {!collapsed && n.id === "drafts" && drafts.length > 0 && <span className="text-[10px] font-mono bg-cyan-400/20 text-cyan-200 px-1.5 py-0.5 rounded-sm">{drafts.filter((d) => d.status === "draft").length}</span>}
@@ -149,10 +163,12 @@ export default function App() {
           </div>
         </header>
 
-        <main className="p-4 md:p-6 pb-28 lg:pb-10 max-w-[1400px] mx-auto">
+        <main id="main-content" tabIndex={-1} className="p-4 md:p-6 pb-28 lg:pb-10 max-w-[1400px] mx-auto outline-none">
           <AnimatePresence mode="wait">
             <motion.div key={view} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
-              <Page />
+              <Suspense fallback={<div className="py-16 text-center text-[11px] font-mono text-slate-500 tracking-[0.3em]">LOADING MODULE…</div>}>
+                <Page />
+              </Suspense>
             </motion.div>
           </AnimatePresence>
           <footer className="mt-10 text-center text-[10px] font-mono tracking-[0.25em] text-slate-600">
@@ -184,5 +200,6 @@ export default function App() {
       )}
       <div className="hidden"><X /></div>
     </div>
+    </MotionConfig>
   );
 }

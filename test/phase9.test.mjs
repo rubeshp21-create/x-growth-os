@@ -147,3 +147,29 @@ test("9C: Settings renders the diagnostics panel wired to runDiagnostics", () =>
   assert.ok(pages2.includes("runDiagnostics"), "panel must call runDiagnostics");
   assert.ok(!pages2.includes("engineToken} ms"), "token value must never be rendered");
 });
+
+test("9D: secondary modules are lazy-loaded; Overview stays eager", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.ok((app.match(/lazy\(\(\) => import\(/g) ?? []).length >= 8, "expected lazy() wrappers for secondary pages");
+  assert.ok(app.includes('import { Overview } from "./pages/Pages"'), "Overview (default view) must stay eager");
+  assert.ok(app.includes("<Suspense"), "lazy pages must render inside Suspense with a fallback");
+});
+
+test("9D: reduced motion gates framer-motion via MotionConfig from settings", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.ok(app.includes("MotionConfig"), "MotionConfig missing");
+  assert.ok(app.includes('settings.reduceMotion ? "always" : "user"'), "MotionConfig must follow the in-app setting");
+  const css = readFileSync("src/index.css", "utf8");
+  assert.ok(css.includes(".reduce-motion *"), "CSS transitions must go instant under .reduce-motion");
+  assert.ok(css.includes("prefers-reduced-motion"), "OS reduced-motion query must remain");
+});
+
+test("9D: keyboard accessibility — skip link, focus-visible ring, named nav buttons", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.ok(app.includes('className="skip-link"'), "skip link missing");
+  assert.ok(app.includes('id="main-content"'), "skip-link target missing");
+  assert.ok(app.includes("aria-label={n.label}"), "collapsed sidebar buttons must keep accessible names");
+  const css = readFileSync("src/index.css", "utf8");
+  assert.ok(css.includes(":focus-visible"), "global focus-visible style missing");
+  assert.ok(css.includes(".skip-link:focus"), "skip link must appear on focus");
+});

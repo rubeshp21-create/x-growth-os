@@ -70,3 +70,35 @@ label.lbl { font-size: 10px; letter-spacing: .18em; color: #8ea0bd; font-weight:
   * { transition-duration: .01ms !important; }
 }
 .reduce-motion .scanline::after, .reduce-motion .pulse-glow, .reduce-motion .blink { animation: none !important; }
+
+/* Phase 9D polish: visible keyboard focus everywhere (accent ring). */
+:focus-visible {
+  outline: 2px solid rgba(34, 211, 238, .85);
+  outline-offset: 2px;
+}
+
+/* Skip link: off-screen until focused (first Tab stop). */
+.skip-link {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: .6rem 1rem;
+  background: #0b1220;
+  color: #67e8f9;
+  border: 1px solid rgba(34, 211, 238, .5);
+  font-size: 12px;
+}
+.skip-link:focus {
+  left: 1rem;
+  top: 1rem;
+}
+
+/* Settings-driven reduced motion mirrors the OS media query:
+   framer-motion is gated via MotionConfig; CSS transitions go instant. */
+.reduce-motion * {
+  transition-duration: .01ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+}
