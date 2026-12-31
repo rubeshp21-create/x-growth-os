@@ -431,3 +431,14 @@ rather than silently opening the dashboard.
   When a new version is deployed it shows a quiet "New version ready"
   prompt with one-tap refresh — it never reloads on its own, so
   in-flight work is safe. Dismissals are remembered per version.
+
+## Phase 18 — journey-road workflow map
+
+Following a customer-journey road reference, the pipeline map is now a
+winding dark road with a dashed centerline and a circular illustrated
+station for every stage title — Connectivity, Trend, Competitor,
+Audience, Account, Opportunity, Content, Drafts, Quality, Final Report.
+Completed stations fill with the cyan→violet gradient and a check
+badge, the running station pulses, and the Phase 17 light-stream still
+flows along the road while a cycle runs. The pipeline overlay's
+active-stage card shows the same station medallion.
