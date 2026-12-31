@@ -4,7 +4,8 @@ import { AlertTriangle, Ban, Database, Download, KeyRound, Lock, Plug, RefreshCw
 import { useStore, DEFAULT_SETTINGS } from "../store";
 import { BarList, CategoryBadge, EmptyState, LineChart, ProvenanceBadge, SectionTitle, fmtDate } from "../components/ui";
 import { DEMO_SERIES } from "../data/demo";
-import { downloadFile, draftsToCsv } from "../lib/engine";
+import { downloadFile, draftsToCsv, scoreTrend } from "../lib/engine";
+import { approvalsToCsv, jobsToCsv, runReportMarkdown, runsToCsv, trendsToCsv } from "../lib/exports";
 import { buildBackup } from "../lib/backup";
 import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
@@ -137,6 +138,11 @@ export function History() {
         right={<div className="flex gap-2">
           <button onClick={exportAll} className="btn-ghost px-4 py-2.5 text-[11px] flex items-center gap-2"><Download size={13} /> EXPORT JSON</button>
           <button onClick={() => downloadFile("x-growth-os-drafts.csv", draftsToCsv(drafts), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT DRAFTS CSV</button>
+          <button onClick={() => downloadFile("x-growth-os-trends-scored.csv", trendsToCsv(trends, (t) => scoreTrend(t, settings.weights)), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT TRENDS CSV (SCORED)</button>
+          <button onClick={() => downloadFile("x-growth-os-runs.csv", runsToCsv(runs), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT RUNS CSV</button>
+          <button onClick={() => downloadFile("x-growth-os-agent-jobs.csv", jobsToCsv(agentJobs), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT AGENT JOBS CSV</button>
+          <button onClick={() => downloadFile("x-growth-os-approvals.csv", approvalsToCsv(approvals), "text/csv")} className="btn-ghost px-4 py-2.5 text-[11px]">EXPORT APPROVALS CSV</button>
+          <button disabled={runs.length === 0} title={runs.length === 0 ? "Run a research cycle first" : "Markdown report for the latest run"} onClick={() => { const latest = [...runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]; downloadFile(`x-growth-os-run-report-${latest.id}.md`, runReportMarkdown(latest, drafts.filter((d) => d.runId === latest.id)), "text/markdown"); }} className="btn-ghost px-4 py-2.5 text-[11px] disabled:opacity-40">RUN REPORT (.MD)</button>
           <button onClick={() => { clearHistory(); pushActivity("Research history cleared.", "alert"); }} className="btn-ghost px-4 py-2.5 text-[11px] text-rose-300 flex items-center gap-2"><Trash2 size={13} /> CLEAR HISTORY</button>
         </div>} />
       {runs.length === 0 ? <EmptyState title="NO COMPLETED CYCLES" body="Every autonomous run is saved here with stage-by-stage timing, statuses, and results. Run your first cycle from the Command Center." /> : (
