@@ -15,98 +15,80 @@ const fade = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
 
 /* ============================ OVERVIEW ============================ */
 export function Overview() {
-  const { trends, competitors, drafts, runs, activity, initiate, running, setView, lastSync, settings } = useStore();
+  const { trends, drafts, runs, activity, initiate, running, setView, lastSync } = useStore();
   const latest = runs[0];
   const pct = latest ? Math.round((latest.stages.filter((s) => s.status === "COMPLETED" || s.status === "PARTIALLY COMPLETED").length / 10) * 100) : 0;
   const approved = drafts.filter((d) => d.status === "approved").length;
-  const highPotential = trends.filter((t) => scoreTrend(t, settings.weights).total >= 75).length;
   const stats = [
-    { label: "TREND OPPORTUNITIES", value: trends.length, sub: `${highPotential} high-potential` },
-    { label: "COMPETITORS ANALYZED", value: competitors.length, sub: "public-info profiles" },
-    { label: "CONTENT IDEAS", value: trends.length * 3, sub: "across pillars" },
-    { label: "DRAFTS GENERATED", value: drafts.length, sub: `${approved} approved` },
-    { label: "RESEARCH RUNS", value: runs.length, sub: latest ? `last: ${fmtDate(latest.startedAt)}` : "none yet" },
+    { label: "Trends found", value: trends.length },
+    { label: "Drafts ready", value: drafts.length },
+    { label: "Approved", value: approved },
+    { label: "Research runs", value: runs.length },
   ];
   return (
-    <div>
-      <SectionTitle kicker="MODULE A" title="INTELLIGENCE COMMAND CENTER"
-        right={<button disabled={running} onClick={() => void initiate()} className="btn-primary px-5 py-3 text-[11px] flex items-center gap-2"><Sparkles size={14} /> {running ? "CYCLE RUNNING…" : "INITIATE GROWTH INTELLIGENCE"}</button>} />
-
-      <div className="panel panel-primary p-5 mb-5 scanline relative overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80">RESEARCH CYCLE STATUS</div>
-            <div className="font-display text-xl mt-1">{latest ? latest.status : "AWAITING FIRST CYCLE"} <span className="text-slate-500 text-sm">· {fmtDate(lastSync)}</span></div>
-            <p className="text-xs text-slate-400 mt-1 max-w-lg">{latest ? latest.summary : "Press INITIATE GROWTH INTELLIGENCE to run trend discovery, competitor analysis, scoring, and draft generation in one orchestrated process."}</p>
-          </div>
-          <div className="text-right">
-            <div className="font-display text-4xl text-cyan-300"><Counter value={pct} suffix="%" /></div>
-            <div className="text-[10px] font-mono tracking-widest text-slate-500">COMPLETION</div>
-          </div>
+    <div className="max-w-5xl">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
+        <div>
+          <h1 className="font-display text-2xl md:text-3xl font-bold text-white">Overview</h1>
+          <p className="text-sm text-slate-400 mt-1">{latest ? <>Last run <span className="text-slate-200">{latest.status.toLowerCase()}</span> · {fmtDate(latest.startedAt)}</> : "Run your first research cycle to get started."}</p>
         </div>
-        {latest?.stages?.length ? (
-          <ProcessMap stages={latest.stages} compact />
-        ) : (
-          <div className="h-1.5 bg-[#141c30] mt-4 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-all duration-700" style={{ width: `${pct}%` }} /></div>
-        )}
-        <div className="mt-3 flex items-center gap-2 text-[11px] text-amber-300/90"><AlertTriangle size={13} /> Demo adapters active — metrics shown are clearly labeled DEMO DATA until X API / backend is connected.</div>
+        <button disabled={running} onClick={() => void initiate()} className="btn-primary px-5 py-3 text-sm flex items-center gap-2"><Sparkles size={15} /> {running ? "Cycle running…" : "Run research cycle"}</button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
-        {stats.map((s, i) => (
-          <motion.div key={s.label} {...fade} transition={{ delay: i * 0.05 }} className="panel panel-hover p-4">
-            <div className="text-[9px] font-mono tracking-[0.2em] text-slate-400">{s.label}</div>
-            <div className="font-display text-3xl mt-1 text-white"><Counter value={s.value} /></div>
-            <div className="text-[11px] text-slate-500">{s.sub}</div>
-          </motion.div>
+      <div className="panel panel-primary relative overflow-hidden p-6 mb-4">
+        <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">{latest ? latest.summary : "One tap runs the full cycle: trend discovery, competitor analysis, scoring, and ranked draft generation. You review and approve everything before anything ships."}</p>
+        <div className="mt-5">
+          {latest?.stages?.length ? (
+            <ProcessMap stages={latest.stages} compact />
+          ) : (
+            <div className="h-1.5 bg-[#141c30] rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-all duration-700" style={{ width: `${pct}%` }} /></div>
+          )}
+        </div>
+        <p className="mt-4 text-[11px] text-slate-500">Live sources not connected — showing DEMO DATA, clearly labeled. Last synced {fmtDate(lastSync)}.</p>
+      </div>
+
+      <div className="panel px-6 py-4 mb-4 flex flex-wrap gap-x-10 gap-y-3">
+        {stats.map((s) => (
+          <div key={s.label}>
+            <div className="font-display text-2xl text-white"><Counter value={s.value} /></div>
+            <div className="text-xs text-slate-500">{s.label}</div>
+          </div>
         ))}
       </div>
 
-      <div className="grid lg:grid-cols-3 gap-5">
-        <div className="panel p-5 lg:col-span-2">
-          <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-2">GROWTH SIGNAL (DEMO SERIES)</div>
-          <LineChart labels={DEMO_SERIES.labels} series={[DEMO_SERIES.followers.map((v) => v / 100), DEMO_SERIES.impressions.map((v) => v / 1000)]} colors={["#22d3ee", "#8b5cf6"]} />
-          <div className="text-[11px] text-slate-500 mt-1">Followers (÷100, cyan) vs impressions (÷1000, violet). DEMO DATA — replaced by real analytics when X API is connected.</div>
-        </div>
+      <div className="grid md:grid-cols-2 gap-4">
         <div className="panel p-5">
-          <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-3">LIVE ACTIVITY FEED</div>
-          <div className="space-y-3 max-h-72 overflow-auto pr-1">
-            {activity.slice(0, 14).map((a) => (
-              <div key={a.id} className="flex gap-2 text-xs">
-                <span className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${a.kind === "success" ? "bg-emerald-400" : a.kind === "alert" ? "bg-amber-400" : a.kind === "system" ? "bg-violet-400" : "bg-cyan-400"}`} />
-                <div><div className="text-slate-300 leading-snug">{a.message}</div><div className="text-slate-600 font-mono text-[10px]">{fmtDate(a.time)}</div></div>
-              </div>
-            ))}
+          <div className="flex items-center justify-between mb-1">
+            <h2 className="text-sm font-semibold text-white">Latest drafts</h2>
+            <button onClick={() => setView("drafts")} className="text-xs text-cyan-300 hover:text-cyan-200">Open Draft Studio</button>
           </div>
-        </div>
-      </div>
-
-      <div className="grid lg:grid-cols-2 gap-5 mt-5">
-        <div className="panel p-5">
-          <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-3">INTELLIGENCE ALERTS</div>
-          {[
-            { t: "Accelerating window", d: `${trends.filter((x) => x.category === "Accelerating").length} topics are accelerating — early, well-evidenced takes have an opening before saturation.` },
-            { t: "Underserved question cluster", d: "Competitor profiles show recurring unanswered audience questions. Draft Studio includes question-format drafts." },
-            { t: "Differentiation opening", d: "Competitors over-index on tool news; original experiments and benchmark evidence remain undersupplied." },
-          ].map((a) => (
-            <div key={a.t} className="border-l-2 border-cyan-400/50 pl-3 mb-3"><div className="text-sm text-slate-100">{a.t}</div><p className="text-xs text-slate-400">{a.d}</p></div>
+          {drafts.length === 0 ? (
+            <p className="text-sm text-slate-500 py-2">No drafts yet — run a research cycle and they will appear here.</p>
+          ) : drafts.slice(0, 3).map((d) => (
+            <button key={d.id} onClick={() => setView("drafts")} className="w-full text-left py-2.5 border-b border-white/[0.05] last:border-0 group">
+              <p className="text-sm text-slate-200 leading-snug group-hover:text-white line-clamp-2">{d.hook}</p>
+              <p className="text-[11px] text-slate-500 mt-1">{d.format} · score {d.score.total} · {d.status}</p>
+            </button>
           ))}
         </div>
         <div className="panel p-5">
-          <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-3">RECOMMENDED NEXT ACTIONS</div>
-          <div className="space-y-2">
-            <button onClick={() => setView("drafts")} className="btn-ghost w-full px-4 py-3 text-[11px] text-left flex justify-between">REVIEW GENERATED DRAFTS <span className="text-cyan-300">{drafts.length}</span></button>
-            <button onClick={() => setView("radar")} className="btn-ghost w-full px-4 py-3 text-[11px] text-left flex justify-between">OPEN TREND RADAR <span className="text-cyan-300">{trends.length} signals</span></button>
-            <button onClick={() => setView("strategy")} className="btn-ghost w-full px-4 py-3 text-[11px] text-left flex justify-between">VIEW GROWTH STRATEGY <span className="text-cyan-300">7-day plan</span></button>
-          </div>
-          <p className="text-[11px] text-slate-500 mt-4">Nothing is ever published automatically. Drafts require your explicit approval and manual posting.</p>
+          <h2 className="text-sm font-semibold text-white mb-3">Recent activity</h2>
+          {activity.length === 0 ? <p className="text-sm text-slate-500">Nothing yet.</p> : (
+            <div className="space-y-3">
+              {activity.slice(0, 5).map((a) => (
+                <div key={a.id} className="flex gap-2.5 text-sm">
+                  <span className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${a.kind === "success" ? "bg-emerald-400" : a.kind === "alert" ? "bg-amber-400" : a.kind === "system" ? "bg-violet-400" : "bg-cyan-400"}`} />
+                  <div><div className="text-slate-300 leading-snug">{a.message}</div><div className="text-slate-600 text-[11px]">{fmtDate(a.time)}</div></div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-/* ============================ TREND RADAR ============================ */
 export function Radar() {
   const { trends, settings } = useStore();
   const [query, setQuery] = useState("");

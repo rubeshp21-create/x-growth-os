@@ -183,13 +183,13 @@ export default function App() {
       <aside className={`hidden lg:flex flex-col fixed inset-y-0 left-0 z-40 border-r border-line bg-[#070a13]/95 backdrop-blur transition-all ${collapsed ? "w-[68px]" : "w-64"}`}>
         <div className="flex items-center gap-3 px-4 h-16 border-b border-line">
           <div className="w-9 h-9 shrink-0 border border-cyan-400/50 flex items-center justify-center font-display font-black text-cyan-300 shadow-glow">X</div>
-          {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm">X GROWTH OS</div><div className="text-[9px] font-mono tracking-[0.25em] text-slate-500">INTELLIGENCE COMMAND</div></div>}
+          {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm">X GROWTH OS</div><div className="text-[11px] text-slate-500">Intelligence command center</div></div>}
           <button onClick={() => setCollapsed(!collapsed)} className="ml-auto text-slate-500 hover:text-white" aria-label="Toggle sidebar">{collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}</button>
         </div>
         <nav className="flex-1 overflow-y-auto p-3 space-y-1" aria-label="Primary">
           {NAV_GROUPS.map((g) => (
             <div key={g.label} className="mb-2">
-              {!collapsed && <div className="px-3 pt-3 pb-1.5 text-[9px] font-mono tracking-[0.32em] text-slate-600">{g.label}</div>}
+              {!collapsed && <div className="px-3 pt-3 pb-1.5 text-[10px] font-semibold tracking-[0.18em] text-slate-500">{g.label}</div>}
               {collapsed && <div className="mx-3 my-2 border-t border-[#1c2740]" aria-hidden="true" />}
               {g.items.map((n) => {
                 const Icon = n.icon;
@@ -207,8 +207,8 @@ export default function App() {
           ))}
         </nav>
         <div className="p-3 border-t border-line">
-          <button disabled={running} onClick={startCycle} className="btn-primary w-full px-3 py-3 text-[10px] flex items-center justify-center gap-2">
-            <Crosshair size={14} /> {collapsed ? "RUN" : running ? "CYCLE RUNNING…" : "INITIATE INTELLIGENCE"}
+          <button disabled={running} onClick={startCycle} className="btn-primary w-full px-3 py-3 text-xs flex items-center justify-center gap-2">
+            <Crosshair size={14} /> {collapsed ? "Run" : running ? "Running…" : "Run research cycle"}
           </button>
           {!collapsed && <div className="text-[9px] font-mono text-slate-600 text-center mt-2 tracking-widest">RUST ENGINE · PUBLISHING ALWAYS MANUAL</div>}
         </div>
@@ -270,7 +270,7 @@ export default function App() {
             const Icon = n.icon; const active = view === n.id;
             return <button key={n.id} onClick={() => setView(n.id)} className={`flex items-center gap-1 px-2 py-1 text-[9px] font-mono ${active ? "text-cyan-300" : "text-slate-500"}`}><Icon size={13} />{n.label.split(" ")[0].toUpperCase()}</button>;
           })}
-          <button onClick={startCycle} disabled={running} className="text-[9px] font-mono text-cyan-300 flex items-center gap-1 px-2"><Home size={13} />{running ? "RUNNING" : "RUN CYCLE"}</button>
+          <button onClick={startCycle} disabled={running} className="text-[9px] font-mono text-cyan-300 flex items-center gap-1 px-2"><Home size={13} />{running ? "Running" : "Run cycle"}</button>
         </div>
       </nav>
 
