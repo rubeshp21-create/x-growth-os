@@ -353,3 +353,21 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
 
 Verification: TS tests 74/74, Rust lib tests 47/47, `tsc` clean, production
 build clean, `npm audit` 0 vulnerabilities.
+
+## Phase 12 — calm first screen, premium login, simpler Overview
+
+- **12A First screen + login**: the landing page's canvas particle field and
+  staggered, layout-shifting text animations (felt as an "abnormal
+  transition") were replaced with a fully static CSS welcome — one gentle
+  fade-up, one button, smooth fade-out on enter. When authentication is
+  configured, the username/password screen is now literally the first
+  screen (no marketing step first), redesigned to match the premium
+  system: gradient mark, "Welcome back", show/hide password, Caps Lock
+  hint, larger sentence-case fields. The infinitely-looping shine sweep,
+  shouty micro-labels, and cramped inputs were calmed globally.
+- **12B Simpler dashboard**: Overview is now one hero (run summary +
+  process map), one slim stats row, and Latest drafts / Recent activity —
+  the demo chart and static filler panels are gone. Sidebar brand, group
+  headers, and CTAs use quiet sentence case ("Run research cycle").
+
+Verification: TS tests 80/80, `tsc` clean, production build clean.
