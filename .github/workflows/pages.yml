@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm install
+      - run: npm ci  # lockfile-exact (never float deps in CI)
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

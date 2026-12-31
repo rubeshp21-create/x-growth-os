@@ -18,6 +18,8 @@ jobs:
       - name: Test (unit + JSON parity)
         working-directory: engine
         run: cargo test
+      # Advisory for now (no -D warnings): promote once a CI run shows
+      # zero clippy warnings — local builds are rustc-warning-free.
       - name: Clippy (engine library + binary)
         working-directory: engine
         run: cargo clippy --all-targets

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read  # artifact-only; no commit-back (data/ is gitignored and the frontend does not consume the snapshot)
 
 jobs:
   research:
@@ -29,13 +29,6 @@ jobs:
           assert len(d["run"]["stages"]) == 10
           print("snapshot:", d["run"]["id"], d["run"]["status"], "drafts:", len(d["drafts"]))
           PY
-      - name: Commit research snapshot
-        run: |
-          git config user.name "x-growth-os-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add data/latest-research.json || true
-          git diff --cached --quiet || git commit -m "research: automated snapshot (Rust engine) [skip ci]"
-          git push || true
       - uses: actions/upload-artifact@v4
         with:
           name: research-snapshot

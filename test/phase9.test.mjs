@@ -56,3 +56,27 @@ test("9A: auth header plumbing reaches every engine client and the Settings UI",
   const syncText = readFileSync("src/lib/sync.ts", "utf8");
   assert.ok(syncText.includes('"engineToken"'), "engineToken must be a device-only sync field");
 });
+
+test("9B: web CI runs typecheck + tests + build on push/PR; Pages deploy is lockfile-exact", () => {
+  const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+  assert.ok(ci.includes("npm ci"), "ci.yml must install lockfile-exact");
+  assert.ok(ci.includes("tsc -p tsconfig.json --noEmit"), "ci.yml must typecheck the app");
+  assert.ok(ci.includes("tsc -p tsconfig.node.json --noEmit"), "ci.yml must typecheck the vite/node config");
+  assert.ok(ci.includes("npm test"), "ci.yml must run the test suite");
+  assert.ok(ci.includes("npm run build"), "ci.yml must run the production build");
+  assert.ok(ci.includes("permissions:") && ci.includes("contents: read"), "ci.yml must be least-privilege");
+
+  const pages = readFileSync(".github/workflows/pages.yml", "utf8");
+  assert.ok(pages.includes("npm ci"), "Pages deploy must use npm ci");
+  assert.ok(!pages.includes("run: npm install"), "Pages deploy must not float dependencies");
+});
+
+test("9B: research cycle is artifact-only with read-only permissions (no dead commit-back)", () => {
+  const rc = readFileSync(".github/workflows/research-cycle.yml", "utf8");
+  assert.ok(rc.includes("contents: read"), "research-cycle must not hold write permissions");
+  assert.ok(!rc.includes("git push"), "research-cycle must not attempt the (gitignored) commit-back");
+  assert.ok(rc.includes("upload-artifact"), "snapshot artifact upload must remain");
+  const rust = readFileSync(".github/workflows/rust.yml", "utf8");
+  assert.ok(rust.includes("cargo test"), "Rust CI must run the full test suite");
+  assert.ok(rust.includes("cargo clippy --all-targets"), "Rust CI must run clippy");
+});
