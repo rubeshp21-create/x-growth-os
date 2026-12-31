@@ -269,3 +269,23 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   (Vite 8); the Rust engine is unaffected (static binary).
 - Full audit trail, verified-sound areas, accepted residual risks, and
   the operator checklist: [`docs/SECURITY.md`](docs/SECURITY.md).
+
+---
+
+## 40-Agent Upgrade — Phase 8: Android APK verified
+
+- The Capacitor Android platform is **generated in CI** (`android/` is
+  gitignored): the workflow installs SDK 35, runs `cap add android`,
+  appends the committed signing snippet (`.github/android-signing.gradle`),
+  syncs the web build, and assembles. Toolchain verified by actually
+  building a debug APK locally (4.2 MB, **INTERNET permission only**,
+  web assets bundled, debug-signed).
+- Two findings fixed along the way: CI must use **JDK 21**
+  (`@capacitor/android` 7.6.x targets Java 21 — JDK 17 fails), and
+  installs must stay lockfile-exact (`npm ci`) so Capacitor never floats
+  to the Node-24-only v9 line. Release builds sign via four
+  `ANDROID_*` GitHub secrets; keystore material never enters git.
+- Try it: merge/push this branch, open **Actions → Build Android APK →
+  Run workflow**, download the APK artifact, sideload. Signing-secret
+  setup (one-time, optional for personal use):
+  [`docs/ANDROID.md`](docs/ANDROID.md).

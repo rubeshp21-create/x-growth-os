@@ -1,0 +1,39 @@
+// X GROWTH OS — release signing for CI-generated Android projects.
+//
+// The Capacitor template's app/build.gradle has no signingConfigs block, so
+// .github/workflows/android.yml appends this file to it before building.
+// It follows the canonical keystore.properties pattern: when
+// android/keystore.properties exists (written from GitHub secrets — never
+// committed), the release build type is signed with it. When the file is
+// absent (debug builds), this is a complete no-op.
+//
+// Expected android/keystore.properties keys:
+//   storeFile=release.keystore   (relative to android/app/)
+//   storePassword=...
+//   keyAlias=...
+//   keyPassword=...
+
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    def keystoreProperties = new Properties()
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+    android {
+        signingConfigs {
+            release {
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+                storeFile file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+            }
+        }
+    }
+}
+android {
+    buildTypes {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
