@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
-  BarChart3, BrainCircuit, ClipboardList, Crosshair, Home, LayoutDashboard, Plug2, Radar,
+  BarChart3, BrainCircuit, Check, ClipboardList, Crosshair, Home, LayoutDashboard, Lock, Plug2, Radar,
   Rocket, Settings as SettingsIcon, Swords, Target, Users, X, ChevronLeft, ChevronRight, Square, LogOut, Bot,
 } from "lucide-react";
 import { useStore } from "./store";
@@ -24,19 +24,31 @@ const Integrations = lazy(() => import("./pages/Pages2").then((m) => ({ default:
 const Settings = lazy(() => import("./pages/Pages2").then((m) => ({ default: m.Settings })));
 const Agents = lazy(() => import("./pages/Agents").then((m) => ({ default: m.Agents })));
 
-const NAV = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "radar", label: "Trend Radar", icon: Radar },
-  { id: "competitors", label: "Competitor Intelligence", icon: Users },
-  { id: "content", label: "Content Intelligence", icon: BrainCircuit },
-  { id: "drafts", label: "Draft Studio", icon: Rocket },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
-  { id: "strategy", label: "Growth Strategy", icon: Target },
-  { id: "history", label: "Research History", icon: ClipboardList },
-  { id: "integrations", label: "Integrations", icon: Plug2 },
-  { id: "agents", label: "Agent Control", icon: Bot },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+// Grouped navigation (Phase 10A simplification): 11 modules in 4 tiers so
+// the shell reads as Command -> Create -> Insight -> System at a glance.
+const NAV_GROUPS = [
+  { label: "COMMAND", items: [
+    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "agents", label: "Agent Control", icon: Bot },
+  ]},
+  { label: "CREATE", items: [
+    { id: "radar", label: "Trend Radar", icon: Radar },
+    { id: "drafts", label: "Draft Studio", icon: Rocket },
+    { id: "content", label: "Content Intelligence", icon: BrainCircuit },
+  ]},
+  { label: "INSIGHT", items: [
+    { id: "competitors", label: "Competitor Intelligence", icon: Users },
+    { id: "analytics", label: "Analytics", icon: BarChart3 },
+    { id: "strategy", label: "Growth Strategy", icon: Target },
+  ]},
+  { label: "SYSTEM", items: [
+    { id: "history", label: "Research History", icon: ClipboardList },
+    { id: "integrations", label: "Integrations", icon: Plug2 },
+    { id: "settings", label: "Settings", icon: SettingsIcon },
+  ]},
 ];
+const NAV = NAV_GROUPS.flatMap((g) => g.items);
+const byId = (id: string) => NAV.find((n) => n.id === id)!;
 
 function PipelineOverlay() {
   const { running, activeStages, cancelRun, setView, setEntered } = useStore();
@@ -70,6 +82,39 @@ function PipelineOverlay() {
         <button onClick={() => { setView("drafts"); setEntered(true); }} className="btn-ghost px-4 py-2.5 text-[11px] mt-2">VIEW DRAFT STUDIO AFTER COMPLETION</button>
       </motion.div>
     </motion.div>
+  );
+}
+
+/** Guided next-step strip (Phase 10A): Run -> Review -> Approve -> Publish
+ *  (always manual). Derived from live store state; purely navigational. */
+function JourneyBar() {
+  const { runs, drafts, approvals, setView } = useStore();
+  const pending = approvals.filter((a) => a.status === "pending").length;
+  const steps = [
+    { label: "Run cycle", hint: runs.length ? `${runs.length} run${runs.length > 1 ? "s" : ""}` : "one tap", view: "overview", done: runs.length > 0 },
+    { label: "Review drafts", hint: drafts.length ? `${drafts.length} ready` : "auto-generated", view: "drafts", done: runs.length > 0 && drafts.length > 0 },
+    { label: "Check approvals", hint: pending ? `${pending} waiting` : "owner queue", view: "agents", done: approvals.length > 0 && pending === 0 },
+    { label: "Publish manually", hint: "always you", view: "drafts", done: false },
+  ];
+  const current = Math.max(0, steps.findIndex((s) => !s.done));
+  return (
+    <ol className="glass rounded-md px-4 py-3 mb-5 flex items-center gap-2 sm:gap-3" aria-label="Your workflow journey">
+      {steps.map((s, i) => (
+        <li key={s.label} className="flex items-center gap-2 sm:gap-3">
+          {i > 0 && <span className={`h-px w-4 sm:w-10 ${steps[i - 1].done ? "bg-gradient-to-r from-cyan-400/70 to-violet-400/70" : "bg-[#22304e]"}`} aria-hidden="true" />}
+          <button onClick={() => setView(s.view)} aria-current={i === current ? "step" : undefined} className="flex items-center gap-2 group">
+            <span className={`relative w-6 h-6 rounded-full border flex items-center justify-center text-[10px] font-mono transition-all ${s.done ? "border-cyan-300 bg-cyan-400/20 text-cyan-200" : i === current ? "border-cyan-300 text-cyan-200" : "border-[#2a3752] text-slate-500"}`}>
+              {i === current && !s.done && <span className="node-pulse-ring absolute inset-0 rounded-full border border-cyan-300/70" aria-hidden="true" />}
+              {s.done ? <Check size={12} /> : i === steps.length - 1 ? <Lock size={11} /> : <span>{i + 1}</span>}
+            </span>
+            <span className="text-left hidden xs:block sm:block">
+              <span className={`block text-[11px] font-semibold tracking-wide ${i === current ? "text-white" : s.done ? "text-cyan-100" : "text-slate-400"}`}>{s.label}</span>
+              <span className="block text-[9px] font-mono text-slate-500">{s.hint}</span>
+            </span>
+          </button>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -114,18 +159,25 @@ export default function App() {
           {!collapsed && <div><div className="font-display tracking-[0.22em] text-sm">X GROWTH OS</div><div className="text-[9px] font-mono tracking-[0.25em] text-slate-500">INTELLIGENCE COMMAND</div></div>}
           <button onClick={() => setCollapsed(!collapsed)} className="ml-auto text-slate-500 hover:text-white" aria-label="Toggle sidebar">{collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}</button>
         </div>
-        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-          {NAV.map((n) => {
-            const Icon = n.icon;
-            const active = view === n.id;
-            return (
-              <button key={n.id} onClick={() => setView(n.id)} aria-label={n.label} title={n.label} className={`w-full flex items-center gap-3 px-3 py-2.5 text-left text-[13px] rounded-sm border ${active ? "border-cyan-400/50 bg-cyan-400/10 text-white shadow-glow" : "border-transparent text-slate-400 hover:text-white hover:bg-white/5"}`}>
-                <Icon size={17} className={active ? "text-cyan-300" : ""} />
-                {!collapsed && <span className="flex-1">{n.label}</span>}
-                {!collapsed && n.id === "drafts" && drafts.length > 0 && <span className="text-[10px] font-mono bg-cyan-400/20 text-cyan-200 px-1.5 py-0.5 rounded-sm">{drafts.filter((d) => d.status === "draft").length}</span>}
-              </button>
-            );
-          })}
+        <nav className="flex-1 overflow-y-auto p-3 space-y-1" aria-label="Primary">
+          {NAV_GROUPS.map((g) => (
+            <div key={g.label} className="mb-2">
+              {!collapsed && <div className="px-3 pt-3 pb-1.5 text-[9px] font-mono tracking-[0.32em] text-slate-600">{g.label}</div>}
+              {collapsed && <div className="mx-3 my-2 border-t border-[#1c2740]" aria-hidden="true" />}
+              {g.items.map((n) => {
+                const Icon = n.icon;
+                const active = view === n.id;
+                return (
+                  <button key={n.id} onClick={() => setView(n.id)} aria-label={n.label} title={n.label} aria-current={active ? "page" : undefined} className={`relative w-full flex items-center gap-3 px-3 py-2.5 text-left text-[13px] rounded-sm border mb-0.5 transition-all ${active ? "border-cyan-400/50 bg-cyan-400/10 text-white shadow-glow" : "border-transparent text-slate-400 hover:text-white hover:bg-white/5 hover:translate-x-0.5"}`}>
+                    {active && <span className="absolute left-0 top-1/2 -translate-y-1/2 h-5 w-0.5 bg-gradient-to-b from-cyan-300 to-violet-400 rounded-full" aria-hidden="true" />}
+                    <Icon size={17} className={active ? "text-cyan-300" : ""} />
+                    {!collapsed && <span className="flex-1">{n.label}</span>}
+                    {!collapsed && n.id === "drafts" && drafts.length > 0 && <span className="text-[10px] font-mono bg-cyan-400/20 text-cyan-200 px-1.5 py-0.5 rounded-sm">{drafts.filter((d) => d.status === "draft").length}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
         <div className="p-3 border-t border-line">
           <button disabled={running} onClick={startCycle} className="btn-primary w-full px-3 py-3 text-[10px] flex items-center justify-center gap-2">
@@ -164,6 +216,7 @@ export default function App() {
         </header>
 
         <main id="main-content" tabIndex={-1} className="p-4 md:p-6 pb-28 lg:pb-10 max-w-[1400px] mx-auto outline-none">
+          <JourneyBar />
           <AnimatePresence mode="wait">
             <motion.div key={view} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
               <Suspense fallback={<div className="py-16 text-center text-[11px] font-mono text-slate-500 tracking-[0.3em]">LOADING MODULE…</div>}>
@@ -180,13 +233,13 @@ export default function App() {
       {/* Mobile bottom nav */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-line bg-[#060913]/97 backdrop-blur pb-[env(safe-area-inset-bottom)]">
         <div className="grid grid-cols-5">
-          {[NAV[0], NAV[1], NAV[3], NAV[4], NAV[8]].map((n) => {
+          {["overview", "radar", "content", "drafts", "integrations"].map((id) => { const n = byId(id);
             const Icon = n.icon; const active = view === n.id;
             return <button key={n.id} onClick={() => setView(n.id)} className={`flex flex-col items-center gap-0.5 py-2.5 text-[9px] font-mono tracking-wider ${active ? "text-cyan-300" : "text-slate-500"}`}><Icon size={18} /><span>{n.label.split(" ")[0].toUpperCase()}</span></button>;
           })}
         </div>
         <div className="flex justify-around border-t border-line/60 py-1.5">
-          {NAV.slice(5).filter((n) => !["overview", "radar", "content", "drafts", "integrations"].includes(n.id)).map((n) => {
+          {NAV.filter((n) => ["analytics", "strategy", "history", "agents", "settings"].includes(n.id)).map((n) => {
             const Icon = n.icon; const active = view === n.id;
             return <button key={n.id} onClick={() => setView(n.id)} className={`flex items-center gap-1 px-2 py-1 text-[9px] font-mono ${active ? "text-cyan-300" : "text-slate-500"}`}><Icon size={13} />{n.label.split(" ")[0].toUpperCase()}</button>;
           })}

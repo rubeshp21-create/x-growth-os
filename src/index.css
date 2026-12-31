@@ -5,7 +5,12 @@
 :root { color-scheme: dark; }
 html, body, #root { height: 100%; }
 body {
-  background: #05070d;
+  /* Layered ambient glows (static gradients — zero runtime cost). */
+  background:
+    radial-gradient(1100px 700px at 12% -5%, rgba(34,211,238,.09), transparent 60%),
+    radial-gradient(1000px 800px at 95% 105%, rgba(139,92,246,.08), transparent 60%),
+    radial-gradient(700px 500px at 85% 10%, rgba(37,99,235,.05), transparent 60%),
+    #05070d;
   color: #e6edf7;
   font-family: Inter, "Space Grotesk", system-ui, sans-serif;
   overflow-x: hidden;
@@ -16,15 +21,46 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 
 .panel {
-  background: linear-gradient(180deg, rgba(16,22,40,.92), rgba(9,12,24,.96));
-  border: 1px solid #1b2438;
-  border-radius: 4px;
-  box-shadow: 0 10px 40px rgba(0,0,0,.45);
+  background: linear-gradient(160deg, rgba(23,32,58,.92), rgba(10,13,26,.96) 55%, rgba(8,10,20,.97));
+  border: 1px solid rgba(103,232,249,.13);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 12px 40px rgba(0,0,0,.42);
+}
+/* Phase 10A: hero-grade panel — luminous edge + slow sheen sweep. */
+.panel-primary {
+  border-color: rgba(34,211,238,.38);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 0 0 1px rgba(34,211,238,.10), 0 18px 50px rgba(0,0,0,.5), 0 0 44px rgba(34,211,238,.10);
+}
+.panel-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgba(148,233,255,.07) 48%, transparent 62%);
+  transform: translateX(-120%);
+  animation: sheenSweep 7s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes sheenSweep {
+  0%, 55% { transform: translateX(-120%); }
+  85%, 100% { transform: translateX(120%); }
+}
+.text-gradient {
+  background: linear-gradient(92deg, #a5f3fc 0%, #22d3ee 38%, #818cf8 72%, #c4b5fd 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.glass {
+  background: rgba(13,20,38,.62);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(148,233,255,.14);
 }
 .panel-hover { transition: border-color .25s ease, transform .25s ease, box-shadow .25s ease; }
 .panel-hover:hover { border-color: rgba(34,211,238,.45); box-shadow: 0 0 24px rgba(34,211,238,.10); transform: translateY(-1px); }
 
 .btn-primary {
+  position: relative;
+  overflow: hidden;
   background: linear-gradient(90deg, #0891b2, #0284c7 55%, #2563eb);
   color: #fff; letter-spacing: .14em; font-weight: 700;
   border: 1px solid rgba(34,211,238,.6);
@@ -102,3 +138,32 @@ label.lbl { font-size: 10px; letter-spacing: .18em; color: #8ea0bd; font-weight:
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto !important; }
 }
+
+/* Primary-button light sweep (transform-only, compositor-friendly). */
+.btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.35) 50%, transparent 65%);
+  transform: translateX(-130%);
+  transition: transform .65s ease;
+  pointer-events: none;
+}
+.btn-primary:hover:not(:disabled)::after { transform: translateX(130%); }
+
+/* Phase 10B process-map node pulse (scale/opacity only). */
+@keyframes nodePulse {
+  0% { transform: scale(1); opacity: .75; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+.node-pulse-ring {
+  animation: nodePulse 1.6s cubic-bezier(.2,.6,.4,1) infinite;
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-primary::before, .node-pulse-ring { animation: none !important; }
+  .btn-primary::after { display: none; }
+}
+.reduce-motion .panel-primary::before,
+.reduce-motion .node-pulse-ring { animation: none !important; }
+.reduce-motion .btn-primary::after { display: none; }

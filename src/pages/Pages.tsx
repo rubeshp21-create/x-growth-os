@@ -31,7 +31,7 @@ export function Overview() {
       <SectionTitle kicker="MODULE A" title="INTELLIGENCE COMMAND CENTER"
         right={<button disabled={running} onClick={() => void initiate()} className="btn-primary px-5 py-3 text-[11px] flex items-center gap-2"><Sparkles size={14} /> {running ? "CYCLE RUNNING…" : "INITIATE GROWTH INTELLIGENCE"}</button>} />
 
-      <div className="panel p-5 mb-5 scanline relative overflow-hidden">
+      <div className="panel panel-primary p-5 mb-5 scanline relative overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80">RESEARCH CYCLE STATUS</div>

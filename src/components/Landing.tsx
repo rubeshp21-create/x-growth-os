@@ -85,7 +85,7 @@ export default function Landing({ onEnter }: { onEnter: () => void }) {
 
         <motion.h1
           initial={{ opacity: 0, y: 24, letterSpacing: "0.1em" }} animate={{ opacity: 1, y: 0, letterSpacing: "0.02em" }} transition={{ duration: 0.9, delay: 0.1 }}
-          className="font-display font-black text-white leading-none text-[13vw] sm:text-7xl md:text-8xl lg:text-9xl"
+          className="font-display font-black text-gradient leading-none text-[13vw] sm:text-7xl md:text-8xl lg:text-9xl"
           style={{ textShadow: "0 0 60px rgba(34,211,238,0.35)" }}
         >
           X GROWTH <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-sky-400 to-violet-400">OS</span>

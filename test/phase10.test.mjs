@@ -1,0 +1,45 @@
+// Phase 10 tests (appended per sub-part).
+// 10A: premium visual system + simplified shell (grouped nav, journey bar).
+// 10B: animated process map (component + pure path/progress helpers).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("10A: luxury CSS system (ambient glows, panel sheen, gradient text, pulse keyframes)", () => {
+  const css = readFileSync("src/index.css", "utf8");
+  assert.ok(css.includes("radial-gradient"), "body must layer ambient radial glows");
+  assert.ok(css.includes(".panel-primary"), "hero panel variant missing");
+  assert.ok(css.includes("@keyframes sheenSweep"), "sheen sweep animation missing");
+  assert.ok(css.includes(".text-gradient"), "gradient text utility missing");
+  assert.ok(css.includes("@keyframes nodePulse"), "process-map pulse keyframes missing");
+  assert.ok(css.includes(".node-pulse-ring"), "pulse ring class missing");
+  assert.ok(css.includes(".reduce-motion .node-pulse-ring"), "pulse must be disabled under reduced motion");
+});
+
+test("10A: sidebar is grouped into 4 tiers with accessible names intact", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  for (const g of ["COMMAND", "CREATE", "INSIGHT", "SYSTEM"]) {
+    assert.ok(app.includes(`"${g}"`), `nav group ${g} missing`);
+  }
+  assert.ok(app.includes("NAV_GROUPS"), "grouped nav structure missing");
+  assert.ok(app.includes("aria-label={n.label}"), "nav buttons must keep accessible names (collapsed state)");
+  assert.ok(app.includes('aria-current={active ? "page" : undefined}'), "active nav item must expose aria-current");
+});
+
+test("10A: journey bar guides Run -> Review -> Approve -> Publish (manual)", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.ok(app.includes("function JourneyBar"), "JourneyBar component missing");
+  assert.ok(app.includes("<JourneyBar />"), "JourneyBar must render in the shell");
+  for (const label of ["Run cycle", "Review drafts", "Check approvals", "Publish manually"]) {
+    assert.ok(app.includes(`"${label}"`), `journey step "${label}" missing`);
+  }
+  assert.ok(app.includes('aria-current={i === current ? "step" : undefined}'), "current journey step must be announced");
+});
+
+test("10A: Overview hero uses the premium panel; Landing title is gradient", () => {
+  assert.ok(readFileSync("src/pages/Pages.tsx", "utf8").includes("panel-primary"), "Overview status panel must be panel-primary");
+  assert.ok(readFileSync("src/components/Landing.tsx", "utf8").includes("text-gradient"), "Landing title must use gradient text");
+});
