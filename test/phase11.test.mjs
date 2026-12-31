@@ -91,3 +91,38 @@ test("11B: History page wires the richer export buttons", () => {
   }
   assert.ok(pages2.includes("drafts.filter((d) => d.runId === latest.id)"), "report scoped to latest run drafts");
 });
+
+test("11C: palette filter ranks prefix > substring > keyword/group, empty query returns all", async () => {
+  const m = await import(bundle("src/lib/palette.ts", "palette"));
+  const cmds = [
+    { id: "1", label: "Trend Radar", group: "CREATE" },
+    { id: "2", label: "Research History", group: "SYSTEM", keywords: "archive runs" },
+    { id: "3", label: "Settings", group: "SYSTEM", keywords: "trend weights" },
+  ];
+  assert.equal(m.filterCommands(cmds, "").length, 3, "empty query returns all");
+  const trend = m.filterCommands(cmds, "trend");
+  assert.equal(trend[0].id, "1", "label prefix ranks first");
+  const upper = m.filterCommands(cmds, "TREND");
+  assert.equal(upper.length, 2, "case-insensitive; keyword hit included, non-match excluded");
+  assert.deepEqual(upper.map((c) => c.id), ["1", "3"], "prefix match outranks keyword match");
+  const archive = m.filterCommands(cmds, "archive");
+  assert.equal(archive.length, 1);
+  assert.equal(archive[0].id, "2", "keyword-only match works");
+  assert.deepEqual(m.filterCommands(cmds, "zzzz"), [], "no match -> empty");
+  assert.equal(m.isPaletteChord({ ctrlKey: true, key: "k" }), true, "ctrl+k");
+  assert.equal(m.isPaletteChord({ metaKey: true, key: "K" }), true, "cmd+K upper");
+  assert.equal(m.isPaletteChord({ key: "k" }), false, "bare k is not the chord");
+  assert.equal(m.isPaletteChord({ ctrlKey: true, key: "j" }), false, "ctrl+j is not the chord");
+});
+
+test("11C: shell wires Ctrl+K palette with navigation + action commands", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.ok(app.includes("isPaletteChord"), "chord listener missing");
+  assert.ok(app.includes("<CommandPalette"), "palette not mounted");
+  assert.ok(app.includes("Run research cycle"), "run-cycle command missing");
+  assert.ok(app.includes("Approve next pending approval"), "approve command missing");
+  assert.ok(app.includes("Export backup JSON"), "backup command missing");
+  const comp = readFileSync("src/components/CommandPalette.tsx", "utf8");
+  assert.ok(comp.includes('aria-modal="true"'), "dialog semantics missing");
+  assert.ok(comp.includes("ArrowDown"), "arrow navigation missing");
+});

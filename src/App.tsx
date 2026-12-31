@@ -8,6 +8,10 @@ import { useStore } from "./store";
 import Landing from "./components/Landing";
 import LockScreen from "./components/LockScreen";
 import { ProcessMap } from "./components/ProcessMap";
+import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { isPaletteChord } from "./lib/palette";
+import { buildBackup } from "./lib/backup";
+import { downloadFile, draftsToCsv } from "./lib/engine";
 import { authConfigured } from "./lib/supabase";
 import { Overview } from "./pages/Pages";
 
@@ -142,6 +146,24 @@ export default function App() {
 
   const startCycle = () => { setEntered(true); void initiate(); };
 
+  // Ctrl+K command palette (Phase 11C): toggle from anywhere in the shell.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isPaletteChord(e) && useStore.getState().entered) { e.preventDefault(); setPaletteOpen((v) => !v); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const paletteCommands: PaletteCommand[] = [
+    ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ id: `nav-${item.id}`, label: item.label, group: g.label, keywords: item.id, action: () => setView(item.id) }))),
+    { id: "act-run", label: "Run research cycle", group: "Actions", keywords: "pipeline run cycle initiate", action: () => { if (!useStore.getState().running) void useStore.getState().initiate(); } },
+    { id: "act-approve", label: "Approve next pending approval", group: "Actions", keywords: "approve pending approval decide", action: () => { const st = useStore.getState(); const next = st.approvals.find((a) => a.status === "pending"); if (next) st.decideApproval(next.id, "approve"); } },
+    { id: "act-backup", label: "Export backup JSON", group: "Actions", keywords: "backup export download json", action: () => { const st = useStore.getState(); downloadFile(`x-growth-os-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackup({ trends: st.trends, competitors: st.competitors, drafts: st.drafts, runs: st.runs, approvals: st.approvals, agentJobs: st.agentJobs, settings: st.settings }), null, 2)); } },
+    { id: "act-drafts", label: "Export drafts CSV", group: "Actions", keywords: "drafts csv export download", action: () => downloadFile("x-growth-os-drafts.csv", draftsToCsv(useStore.getState().drafts), "text/csv") },
+    { id: "act-lock", label: "Lock screen", group: "Actions", keywords: "lock exit", action: () => setEntered(false) },
+  ];
+
   if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Landing onEnter={() => setEntered(true)} /></MotionConfig>;
 
   // Single-owner gate: when authentication is configured (Supabase or local
@@ -251,6 +273,7 @@ export default function App() {
         </div>
       </nav>
 
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
       {(running && showPipeline) && <PipelineOverlay />}
       {running && !showPipeline && (
         <button onClick={() => setShowPipeline(true)} className="fixed bottom-32 lg:bottom-6 right-4 z-[60] btn-primary w-12 h-12 rounded-full flex items-center justify-center pulse-glow" aria-label="Show pipeline"><Crosshair size={18} /></button>
