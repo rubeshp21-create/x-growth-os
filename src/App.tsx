@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useStore } from "./store";
 import Intro from "./components/Intro";
+import UpdatePrompt from "./components/UpdatePrompt";
 import LockScreen from "./components/LockScreen";
 import { ProcessMap } from "./components/ProcessMap";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
@@ -176,9 +177,9 @@ export default function App() {
   // then moves into login when authentication is configured (or account
   // setup is still pending) — sign-out returns to the intro, so the loop
   // is intro -> login -> app every time.
-  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><Intro onDone={() => setEntered(true)} /></MotionConfig>;
+  if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><><Intro onDone={() => setEntered(true)} /><UpdatePrompt /></></MotionConfig>;
 
-  if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><LockScreen /></MotionConfig>;
+  if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><><LockScreen /><UpdatePrompt /></></MotionConfig>;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics
@@ -284,6 +285,7 @@ export default function App() {
       </nav>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
+      <UpdatePrompt />
       {(running && showPipeline) && <PipelineOverlay />}
       {running && !showPipeline && (
         <button onClick={() => setShowPipeline(true)} className="fixed bottom-32 lg:bottom-6 right-4 z-[60] btn-primary w-12 h-12 rounded-full flex items-center justify-center pulse-glow" aria-label="Show pipeline"><Crosshair size={18} /></button>
