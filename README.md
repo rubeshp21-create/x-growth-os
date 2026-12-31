@@ -408,3 +408,13 @@ The app opens with a full-screen luxury brand scene: a giant gradient
 stage with a progress line, then moves into the login page (tap anywhere
 to skip). Pure CSS transform/opacity animation — no canvas, no per-frame
 JS — and reduced-motion users get a brief static title instead.
+
+## Phase 16 — intro fit + login always visible
+
+The intro title is now an SVG stretched to the screen width
+(`textLength`), so "X GROWTH OS" fits edge-to-edge on every display —
+the previous font-size approach could clip or under-fill. Tap-to-skip
+now waits for the reveal (900ms, with a 5s failsafe), and account-setup
+dismissal is session-only: if storage is unavailable (e.g. sandboxed
+previews), the app now fails toward showing the signup/login screens
+rather than silently opening the dashboard.
