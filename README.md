@@ -442,3 +442,14 @@ Completed stations fill with the cyan→violet gradient and a check
 badge, the running station pulses, and the Phase 17 light-stream still
 flows along the road while a cycle runs. The pipeline overlay's
 active-stage card shows the same station medallion.
+
+## Phase 19 — login flow hardening
+
+Setup dismissal is now purely in-memory visit state: no persisted flag
+can ever hide the signup/login screens again (this was why login
+"disappeared" in storage-blocked sandboxed previews — one tap on
+"Skip for now" hid it for the whole preview session). The login card
+also scrolls instead of clipping on short screens, the sign-in
+username placeholder is correct per mode, and environments that cannot
+persist accounts (sandboxed previews) show a note explaining that the
+deployed/installed app saves the account normally.
