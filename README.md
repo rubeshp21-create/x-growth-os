@@ -453,3 +453,13 @@ also scrolls instead of clipping on short screens, the sign-in
 username placeholder is correct per mode, and environments that cannot
 persist accounts (sandboxed previews) show a note explaining that the
 deployed/installed app saves the account normally.
+
+## Phase 20 — glowing X GROWTH OS identity
+
+The intro title now glows in layers: the gradient letters sit over a
+soft breathing halo, with subtle cyan/violet chromatic-split echoes,
+dual neon drop-shadows, twinkling sparkle dust, and a glowing hairline
+— still pure CSS/SVG, still screen-fitted, still reduced-motion safe.
+Inside the app, a reusable `.brand-text` style (gradient + halo glow)
+and gradient logo marks carry the same unique identity in the sidebar,
+mobile header, footer, and login screen.
