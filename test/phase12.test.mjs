@@ -37,7 +37,7 @@ test("14A: flow is intro first, then login (Landing gate precedes LockScreen gat
   const landing = app.indexOf("<Intro");
   const gate = app.indexOf("<LockScreen");
   assert.ok(landing > 0 && gate > landing, "X GROWTH OS intro must come before the login screen");
-  assert.ok(app.includes("xg-setup-skipped"), "first-run setup is skippable and remembered");
+  assert.ok(app.includes("setupDismissed"), "first-run setup is dismissible for this visit only");
   assert.ok(app.includes("<Intro onDone="), "intro completion advances the flow");
 });
 
@@ -95,10 +95,11 @@ test("13B/13C: all 11 pages use plain-language titles — no MODULE kickers or s
 
 test("16A: login/setup can never be silently skipped — session-only dismissal, fail-visible", () => {
   const app = read("src/App.tsx");
-  assert.ok(app.includes("sessionStorage.getItem"), "setup dismissal is session-scoped");
-  assert.ok(app.includes("setupSkipped = false"), "blocked storage falls back to SHOWING setup/login");
+  assert.ok(app.includes("setupDismissed"), "setup dismissal is in-memory visit state");
+  assert.ok(!app.includes("xg-setup-skipped-session"), "no persisted skip flag can hide login");
   const lock = read("src/components/LockScreen.tsx");
-  assert.ok(lock.includes("sessionStorage.setItem"), "Skip writes session storage only");
+  assert.ok(lock.includes("onSkip"), "Skip dismisses via App visit state only");
+  assert.ok(lock.includes("overflow-y-auto"), "card scrolls instead of clipping on short screens");
   const intro = read("src/components/Intro.tsx");
   assert.ok(intro.includes("900"), "tap-to-skip waits for the reveal (no accidental blow-through)");
   assert.ok(intro.includes("5000"), "failsafe timer guarantees the intro advances");

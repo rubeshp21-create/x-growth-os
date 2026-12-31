@@ -153,6 +153,7 @@ export default function App() {
 
   // Ctrl+K command palette (Phase 11C): toggle from anywhere in the shell.
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [setupDismissed, setSetupDismissed] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isPaletteChord(e) && useStore.getState().entered) { e.preventDefault(); setPaletteOpen((v) => !v); }
@@ -169,13 +170,13 @@ export default function App() {
     { id: "act-lock", label: "Lock screen", group: "Actions", keywords: "lock exit", action: () => setEntered(false) },
   ];
 
-  // Login-first (Phase 12/13): with authentication configured (Supabase or
-  // local password), username/password IS the first screen. With nothing
-  // configured yet, show the one-time account-setup screen instead of
-  // silently opening the app — skipping is remembered on this device.
-  let setupSkipped = false;
-  try { setupSkipped = sessionStorage.getItem("xg-setup-skipped-session") === "1"; } catch { setupSkipped = false; }
-  const needsAuth = !session && (authConfigured(settings) || !setupSkipped);
+  // Login-first (Phase 12/13, hardened Phase 19): with authentication
+  // configured (Supabase or local password), username/password follows
+  // the intro. With nothing configured yet, show the account-setup screen
+  // instead of silently opening the app. Dismissing setup lasts only for
+  // this visit (in-memory state, never persisted) — login/setup always
+  // appears until an account actually exists.
+  const needsAuth = !session && (authConfigured(settings) || !setupDismissed);
 
   // Flow (Phase 15): a full-screen X GROWTH OS intro scene plays first,
   // then moves into login when authentication is configured (or account
@@ -183,7 +184,7 @@ export default function App() {
   // is intro -> login -> app every time.
   if (!entered) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><><Intro onDone={() => setEntered(true)} /><UpdatePrompt /></></MotionConfig>;
 
-  if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><><LockScreen /><UpdatePrompt /></></MotionConfig>;
+  if (needsAuth) return <MotionConfig reducedMotion={settings.reduceMotion ? "always" : "user"}><><LockScreen onSkip={() => setSetupDismissed(true)} /><UpdatePrompt /></></MotionConfig>;
 
   const Page = view === "overview" ? Overview : view === "radar" ? RadarPage : view === "competitors" ? Competitors
     : view === "content" ? Content : view === "drafts" ? DraftStudio : view === "analytics" ? Analytics

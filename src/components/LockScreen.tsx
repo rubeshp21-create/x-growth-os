@@ -10,12 +10,12 @@ import { authConfigured, supabaseConfig } from "../lib/supabase";
  * credentials configured never saw a login screen at all: the app just
  * opened. Now the very first launch asks them to create a username and
  * password for this device (stored only as a salted hash, via the same
- * local gate Settings uses), with a quiet "Skip for now" escape that is
- * remembered on the device. Once credentials exist, this screen is pure
+ * local gate Settings uses), with a quiet "Skip for now" escape that applies
+ * to this visit only. Once credentials exist, this screen is pure
  * sign-in — no registration, no guest path. Supabase-configured installs
  * always land here in sign-in mode.
  */
-export default function LockScreen() {
+export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
   const { settings, signIn, setLocalCredentials, setEntered } = useStore();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -24,6 +24,7 @@ export default function LockScreen() {
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [storageBlocked] = useState(() => { try { localStorage.setItem("__xg_probe", "1"); localStorage.removeItem("__xg_probe"); return false; } catch { return true; } });
 
   const configured = authConfigured(settings);
   const setupMode = !configured;
@@ -45,16 +46,16 @@ export default function LockScreen() {
   };
 
   const skip = () => {
-    try { sessionStorage.setItem("xg-setup-skipped-session", "1"); } catch { /* storage blocked: skip applies this visit only */ }
+    onSkip?.();
     setEntered(true);
   };
 
   const caps = (e: ReactKeyboardEvent) => setCapsLock(e.getModifierState?.("CapsLock") ?? false);
 
   return (
-    <div className="min-h-screen bg-obsidian flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-[100dvh] bg-obsidian flex justify-center p-4 overflow-y-auto relative">
       <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(70% 55% at 50% 0%, rgba(34,211,238,0.12), transparent 70%), radial-gradient(50% 40% at 85% 100%, rgba(139,92,246,0.10), transparent 70%)" }} />
-      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease: "easeOut" }} className="panel panel-primary w-full max-w-sm p-8 relative">
+      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease: "easeOut" }} className="panel panel-primary w-full max-w-sm p-8 relative my-auto">
         <div className="flex flex-col items-center text-center">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center font-display font-black text-white text-xl shadow-glow">X</div>
           <h1 className="font-display text-2xl mt-4 text-white">{setupMode ? "Create your account" : "Welcome back"}</h1>
@@ -68,7 +69,7 @@ export default function LockScreen() {
         <form onSubmit={submit} className="mt-7 space-y-4">
           <div>
             <label className="lbl" htmlFor="xg-username">Username</label>
-            <input id="xg-username" className="input" autoComplete={setupMode ? "username" : "username"} autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder={viaSupabase ? "Owner username or email" : "Choose a username"} required />
+            <input id="xg-username" className="input" autoComplete={setupMode ? "username" : "username"} autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder={setupMode ? "Choose a username" : viaSupabase ? "Owner username or email" : "Your username"} required />
           </div>
           <div>
             <label className="lbl" htmlFor="xg-password">Password</label>
@@ -117,6 +118,9 @@ export default function LockScreen() {
           <button onClick={skip} className="w-full text-center text-xs text-slate-500 hover:text-slate-300 mt-4 underline-offset-4 hover:underline">
             Skip for now
           </button>
+        )}
+        {setupMode && storageBlocked && (
+          <p className="text-center text-[11px] text-amber-200/80 mt-3 leading-relaxed">This preview can't save between reloads — in the deployed/installed app your account stays saved and you'll go straight to login.</p>
         )}
 
         <div className="flex items-center justify-center gap-2 mt-6 text-[11px] text-slate-500">
