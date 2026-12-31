@@ -334,3 +334,22 @@ Branch `feature/40-agent-upgrade` (production `main` untouched until merge).
   status panel (last run). Pure SVG/CSS (`pathLength` fill + one CSS
   pulse), so it stays at 60fps on modest hardware and fully respects
   reduced-motion settings.
+
+## Phase 11 — scheduled runs, richer exports, command palette
+
+- **11A Scheduled research runs**: engine CLI `schedule` registers a Windows
+  Task Scheduler task (or prints the crontab line elsewhere) that runs one
+  fast pipeline snapshot to a JSON file — scheduled runs never publish.
+  `GET /schedule` reports status to the Settings panel, backup import now
+  accepts pipeline snapshot output directly, and the GitHub research-cycle
+  workflow runs daily on cron. See `docs/SCHEDULING.md`.
+- **11B Richer analytics exports**: score-sorted trends CSV with the full
+  scoring breakdown, runs CSV, agent-jobs CSV (with derived counts),
+  approvals CSV, and a per-run Markdown report — pure builders in
+  `src/lib/exports.ts`, wired into the History export row.
+- **11C Ctrl+K command palette**: keyboard-first jump-to-page and actions
+  (run cycle, approve next pending, exports, lock) with a ranked,
+  unit-tested pure filter in `src/lib/palette.ts`.
+
+Verification: TS tests 74/74, Rust lib tests 47/47, `tsc` clean, production
+build clean, `npm audit` 0 vulnerabilities.
