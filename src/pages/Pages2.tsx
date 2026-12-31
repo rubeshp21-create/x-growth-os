@@ -9,6 +9,7 @@ import { buildBackup } from "../lib/backup";
 import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import { engineAuthHeaders } from "../lib/engineAuth";
+import { runDiagnostics, type DiagRow, type DiagStatus } from "../lib/diagnostics";
 import type { Weights } from "../types";
 
 const fade = { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
@@ -302,6 +303,18 @@ export function Settings() {
   const [msg, setMsg] = useState("");
   const [sbMsg, setSbMsg] = useState("");
   const [dbSchema, setDbSchema] = useState<{ version: number; name: string } | null>(null);
+  const [diagRows, setDiagRows] = useState<DiagRow[] | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const runDiag = async () => {
+    setDiagRunning(true);
+    try {
+      setDiagRows(await runDiagnostics(settings, { accessToken: session?.mode === "supabase" ? session.accessToken : undefined }));
+    } finally {
+      setDiagRunning(false);
+    }
+  };
+  const diagChip = (st: DiagStatus) =>
+    st === "ok" ? "border-emerald-400/40 text-emerald-300" : st === "warn" ? "border-amber-400/40 text-amber-300" : st === "fail" ? "border-rose-400/40 text-rose-300" : "border-slate-500/40 text-slate-400";
   useEffect(() => {
     const cfg = supabaseConfig(settings);
     if (cfg && session?.mode === "supabase" && session.accessToken) {
@@ -451,6 +464,29 @@ export function Settings() {
               <button onClick={() => { resetDemo(); setMsg("Demo data reset. Your drafted runs were cleared."); pushActivity("Demo data reset.", "alert"); }} className="btn-ghost px-4 py-2.5 text-[11px] text-rose-300 flex items-center gap-2"><Trash2 size={13} /> CLEAR DEMO DATA</button>
             </div>
             <p className="text-[11px] text-slate-500 mt-3">Backups contain trends, competitors, drafts, runs, and settings — never credentials. Data persists locally in your browser (localStorage) and, in Rust-engine mode, in the engine store (optional XGROWTH_RUNS_FILE JSONL).</p>
+          </div>
+          <div className="panel p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80">CONNECTION DIAGNOSTICS</div>
+              <button onClick={() => void runDiag()} disabled={diagRunning} className="btn-ghost px-4 py-2 text-[11px] flex items-center gap-2"><RefreshCw size={13} className={diagRunning ? "animate-spin" : ""} /> {diagRunning ? "RUNNING…" : "RUN DIAGNOSTICS"}</button>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">Live, read-only checks of the Rust engine, engine token, X API / RSS / AI integrations (status is reported by the engine — credentials never enter this frontend and token values are never displayed), and Supabase including the database schema version.</p>
+            {diagRows ? (
+              <div className="mt-3 space-y-2">
+                {diagRows.map((r) => (
+                  <div key={r.id} className="flex items-start justify-between gap-3 text-xs">
+                    <span className="text-slate-300 shrink-0">{r.label}</span>
+                    <span className="text-right">
+                      <span className={`font-mono text-[10px] px-2 py-0.5 rounded border ${diagChip(r.status)}`}>{r.status.toUpperCase()}</span>
+                      <span className="text-slate-400 ml-2">{r.detail}</span>
+                      {r.ms !== undefined && <span className="text-slate-600 ml-2 font-mono">{r.ms}ms</span>}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-600 mt-3">Not run yet this session. Results are not stored anywhere.</p>
+            )}
           </div>
           <div className="panel p-5 text-xs text-slate-400 leading-relaxed">
             <div className="text-[10px] font-mono tracking-[0.3em] text-cyan-300/80 mb-2">SECURITY POSTURE</div>

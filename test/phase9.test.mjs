@@ -80,3 +80,70 @@ test("9B: research cycle is artifact-only with read-only permissions (no dead co
   assert.ok(rust.includes("cargo test"), "Rust CI must run the full test suite");
   assert.ok(rust.includes("cargo clippy --all-targets"), "Rust CI must run clippy");
 });
+
+const diag = await import(bundle("src/lib/diagnostics.ts", "diag"));
+
+const fakeRes = (status, json) => ({ status, ok: status >= 200 && status < 300, json: async () => json });
+const router = (routes) => async (url) => {
+  for (const [needle, handler] of routes) if (String(url).includes(needle)) return handler(url);
+  throw new Error(`no fake route for ${url}`);
+};
+const byId = (rows) => Object.fromEntries(rows.map((r) => [r.id, r]));
+
+test("9C: diagnostics all-ok path (engine, token, X, RSS, Supabase + schema)", async () => {
+  const fetchImpl = router([
+    ["/health", () => fakeRes(200, { engine: "rust", version: "1.0.0" })],
+    ["/agents", () => fakeRes(200, { count: 40, agents: [] })],
+    ["/integrations", () => fakeRes(200, { xApi: { configured: true }, rss: { configured: true, effectiveFeeds: 3 }, ai: { configured: false } })],
+    ["schema_versions", () => fakeRes(200, [{ version: 2, name: "settings_table" }])],
+    ["/rest/v1/", () => fakeRes(200, {})],
+  ]);
+  const rows = await diag.runDiagnostics(
+    settings({ backendUrl: "http://localhost:8000", engineToken: "T", supabaseUrl: "https://x.supabase.co", supabaseAnonKey: "anon" }),
+    { fetchImpl }
+  );
+  const m = byId(rows);
+  assert.equal(m.engine.status, "ok");
+  assert.equal(m["engine-auth"].status, "ok");
+  assert.equal(m["x-api"].status, "ok");
+  assert.equal(m.rss.status, "ok");
+  assert.equal(m.ai.status, "skipped");
+  assert.equal(m.supabase.status, "ok");
+  assert.ok(m.supabase.detail.includes("v2"), "schema version should be surfaced");
+});
+
+test("9C: engine down short-circuits dependent rows; unconfigured Supabase skipped", async () => {
+  const fetchImpl = async () => { throw new TypeError("fetch failed"); };
+  const rows = await diag.runDiagnostics(settings({ engineToken: "T" }), { fetchImpl });
+  const m = byId(rows);
+  assert.equal(m.engine.status, "fail");
+  assert.equal(m["engine-auth"].status, "skipped");
+  assert.equal(m["x-api"].status, "skipped");
+  assert.equal(m.rss.status, "skipped");
+  assert.equal(m.ai.status, "skipped");
+  assert.equal(m.supabase.status, "skipped");
+});
+
+test("9C: rejected engine token and rejected Supabase key are reported distinctly", async () => {
+  const fetchImpl = router([
+    ["/health", () => fakeRes(200, { engine: "rust", version: "1.0.0" })],
+    ["/agents", () => fakeRes(401, { detail: "nope" })],
+    ["/integrations", () => fakeRes(401, {})],
+    ["/rest/v1/", () => fakeRes(401, {})],
+  ]);
+  const rows = await diag.runDiagnostics(
+    settings({ engineToken: "wrong", supabaseUrl: "https://x.supabase.co", supabaseAnonKey: "bad" }),
+    { fetchImpl }
+  );
+  const m = byId(rows);
+  assert.equal(m["engine-auth"].status, "fail");
+  assert.ok(m["engine-auth"].detail.includes("401"));
+  assert.equal(m.supabase.status, "warn");
+});
+
+test("9C: Settings renders the diagnostics panel wired to runDiagnostics", () => {
+  const pages2 = readFileSync("src/pages/Pages2.tsx", "utf8");
+  assert.ok(pages2.includes("CONNECTION DIAGNOSTICS"), "panel heading missing");
+  assert.ok(pages2.includes("runDiagnostics"), "panel must call runDiagnostics");
+  assert.ok(!pages2.includes("engineToken} ms"), "token value must never be rendered");
+});
