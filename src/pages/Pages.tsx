@@ -4,6 +4,7 @@ import {
   AlertTriangle, Archive, Check, Copy, ExternalLink, FileText, PenLine, RefreshCw, Scissors,
   Search, Sparkles, Trash2, TrendingUp, Users, Wand2, X,
 } from "lucide-react";
+import { ProcessMap } from "../components/ProcessMap";
 import { useStore } from "../store";
 import { CategoryBadge, Counter, EmptyState, LineChart, Meter, ProvenanceBadge, SectionTitle, fmtDate } from "../components/ui";
 import { DEMO_SERIES } from "../data/demo";
@@ -43,7 +44,11 @@ export function Overview() {
             <div className="text-[10px] font-mono tracking-widest text-slate-500">COMPLETION</div>
           </div>
         </div>
-        <div className="h-1.5 bg-[#141c30] mt-4 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-all duration-700" style={{ width: `${pct}%` }} /></div>
+        {latest?.stages?.length ? (
+          <ProcessMap stages={latest.stages} compact />
+        ) : (
+          <div className="h-1.5 bg-[#141c30] mt-4 rounded-full overflow-hidden"><div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-all duration-700" style={{ width: `${pct}%` }} /></div>
+        )}
         <div className="mt-3 flex items-center gap-2 text-[11px] text-amber-300/90"><AlertTriangle size={13} /> Demo adapters active — metrics shown are clearly labeled DEMO DATA until X API / backend is connected.</div>
       </div>
 
