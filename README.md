@@ -371,3 +371,24 @@ build clean, `npm audit` 0 vulnerabilities.
   headers, and CTAs use quiet sentence case ("Run research cycle").
 
 Verification: TS tests 80/80, `tsc` clean, production build clean.
+
+## Phase 13 — visible login everywhere + all 11 pages simplified
+
+- **13A Login you can actually see**: fresh installs now land on a calm
+  one-time "Create your account" screen (username + password + confirm,
+  stored as a salted hash on the device, quiet "Skip for now" remembered
+  per device) instead of silently opening — previously, with nothing
+  configured, no login UI ever appeared. Configured installs go straight
+  to sign-in. The landing title is locked to one line ("OS" no longer
+  wraps below "X GROWTH").
+- **13B Pages.tsx** (Trend Radar, Competitors, Content Intelligence,
+  Draft Studio): "MODULE B/C/D/F" kickers replaced with plain-language
+  subtitles, sentence-case labels/buttons everywhere, shorter explainer
+  copy, calmer shared Meter/EmptyState components.
+- **13C Pages2.tsx + Agents** (Analytics, Strategy, History,
+  Integrations, Settings, Agent Control): same treatment; History's
+  eight cramped title-row buttons moved into a dedicated exports panel;
+  Agent Control's four stat cards merged into one slim strip. All
+  functionality, handlers, and provenance labels unchanged.
+
+Verification: TS tests 82/82, `tsc` clean, production build clean.
