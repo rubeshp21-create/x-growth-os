@@ -1,5 +1,10 @@
 name: Build Android APK
 
+# Manual trigger (Actions tab -> Build Android APK -> Run workflow).
+#   release=false -> debug APK (no secrets needed, sideloadable for testing)
+#   release=true  -> signed release APK (requires the four ANDROID_* secrets;
+#                    see docs/ANDROID.md). Keystore material only ever exists
+#                    inside this job — never in the repo.
 on:
   workflow_dispatch:
     inputs:
@@ -15,22 +20,31 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
+      # JDK 21 is required: @capacitor/android 7.6.x compiles with
+      # JavaVersion.VERSION_21 (verified locally — JDK 17 fails with
+      # "invalid source release: 21"). AGP 8.7.2 runs fine on JDK 21.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - name: Install dependencies (incl. Capacitor)
-        run: |
-          npm install
-          npm install @capacitor/core @capacitor/android
-          npm install -D @capacitor/cli
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK packages for Capacitor template (compileSdk 35)
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # Lockfile-exact install. Do NOT float @capacitor/* to latest here:
+      # package.json pins the Capacitor 7.x line (Node 20-compatible);
+      # a floating install would pull Capacitor 9 (needs Node >= 24).
+      - name: Install dependencies (lockfile-pinned)
+        run: npm ci
       - name: Build web app
         run: npm run build
-      - name: Add Android platform (if missing)
+      # android/ is gitignored by design: the platform is generated fresh
+      # in CI from the pinned @capacitor/android template, then synced.
+      - name: Add Android platform (if missing) and sync web assets
         run: |
           if [ ! -d android ]; then npx cap add android; fi
+          cat .github/android-signing.gradle >> android/app/build.gradle
           npx cap sync android
       - name: Build debug APK
         if: ${{ !inputs.release }}
@@ -44,8 +58,10 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::Release requested but ANDROID_KEYSTORE_BASE64 secret is missing."; exit 1; fi
-          echo "$KEYSTORE_BASE64" | base64 -d > android/release.keystore
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::Release requested but ANDROID_KEYSTORE_BASE64 secret is missing. See docs/ANDROID.md."; exit 1; fi
+          # storeFile is resolved relative to android/app/ (see
+          # .github/android-signing.gradle), so decode the keystore there.
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
           cat > android/keystore.properties <<EOF
           storeFile=release.keystore
           storePassword=$KEYSTORE_PASSWORD

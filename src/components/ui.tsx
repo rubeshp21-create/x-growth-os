@@ -48,7 +48,7 @@ export function Meter({ value, label, invert = false }: { value: number; label?:
   const tone = invert ? (v > 60 ? "bg-rose-400" : v > 35 ? "bg-amber-400" : "bg-emerald-400") : v >= 70 ? "bg-cyan-400" : v >= 45 ? "bg-sky-400" : "bg-slate-500";
   return (
     <div>
-      {label && <div className="flex justify-between text-[10px] font-mono tracking-widest text-slate-400 mb-1"><span>{label}</span><span>{Math.round(v)}</span></div>}
+      {label && <div className="flex justify-between text-[11px] text-slate-400 mb-1"><span>{label}</span><span>{Math.round(v)}</span></div>}
       <div className="h-1.5 bg-[#141c30] rounded-full overflow-hidden"><div className={`h-full ${tone} transition-all duration-700`} style={{ width: `${v}%` }} /></div>
     </div>
   );
@@ -58,9 +58,8 @@ export function SectionTitle({ kicker, title, right }: { kicker: string; title: 
   return (
     <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
       <div>
-        <div className="text-[10px] font-mono tracking-[0.35em] text-cyan-300/80 mb-1">{kicker}</div>
-        <h1 className="font-display text-2xl md:text-3xl font-bold tracking-wide text-white">{title}</h1>
-        <div className="h-px w-24 bg-gradient-to-r from-cyan-400 to-transparent mt-2" />
+        <div className="text-[11px] text-slate-500 mb-1">{kicker}</div>
+        <h1 className="font-display text-2xl md:text-3xl font-bold capitalize text-white">{title}</h1>
       </div>
       {right}
     </div>
@@ -70,7 +69,7 @@ export function SectionTitle({ kicker, title, right }: { kicker: string; title: 
 export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
     <div className="panel p-8 text-center">
-      <div className="font-display tracking-[0.25em] text-slate-300 text-sm mb-2">{title}</div>
+      <div className="font-display text-slate-200 text-base font-semibold mb-2">{title}</div>
       <p className="text-slate-400 text-sm max-w-md mx-auto">{body}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>

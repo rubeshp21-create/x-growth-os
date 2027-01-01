@@ -1,9 +1,15 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { ActivityItem, AppSettings, Competitor, Draft, ResearchRun, StageRecord, Trend } from "./types";
+import type { ActivityItem, AgentDef, AgentJobRecord, AgentResultRecord, AppSettings, ApprovalItem, AuthSession, Competitor, Draft, ResearchRun, StageRecord, SyncState, Trend } from "./types";
 import { DEMO_COMPETITORS, DEMO_TRENDS, PIPELINE_STAGES } from "./data/demo";
 import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
+import { validateBackup } from "./lib/backup";
+import { hashLocalPassword, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
+import { syncAll, type SyncResult } from "./lib/sync";
+import { AGENTS } from "./agents/registry";
+import { runAgentsLocal, type AgentControl } from "./lib/agentRunner";
+import { cancelRustAgents, decideApprovalViaRust, fetchAgentRegistry, pauseRustAgents, resumeRustAgents, runAgentsViaRust } from "./lib/rustAgents";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   weights: { trendRelevance: 20, audienceRelevance: 20, originality: 15, timeliness: 15, discussionPotential: 10, brandAlignment: 12, evidenceQuality: 8 },
@@ -14,9 +20,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
     style: "Clear hooks, short paragraphs, measured conclusions",
   },
   backendUrl: "http://localhost:8000",
+  engineToken: "",
   reduceMotion: false,
   accent: "#22d3ee",
   useRustEngine: true,
+  supabaseUrl: "",
+  supabaseAnonKey: "",
+  ownerUsername: "",
+  ownerEmail: "",
+  autoSync: false,
+  dailySpendLimitUsd: 0,
+  monthlySpendLimitUsd: 0,
 };
 
 interface State {
@@ -32,6 +46,15 @@ interface State {
   cancelRequested: boolean;
   activeStages: { id: number; name: string; status: string; detail: string }[];
   lastSync: string | null;
+  session: AuthSession | null;
+  syncStatus: SyncState;
+  agentRegistry: AgentDef[];
+  agentJobs: AgentJobRecord[];
+  approvals: ApprovalItem[];
+  agentResults: AgentResultRecord[];
+  agentsRunning: boolean;
+  agentsPaused: boolean;
+  currentAgentId: number | null;
   setEntered: (v: boolean) => void;
   setView: (v: string) => void;
   pushActivity: (message: string, kind?: ActivityItem["kind"]) => void;
@@ -48,11 +71,25 @@ interface State {
   clearHistory: () => void;
   restoreBackup: (data: any) => boolean;
   resetDemo: () => void;
+  signIn: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signOut: () => Promise<void>;
+  ensureSession: () => Promise<boolean>;
+  setLocalCredentials: (username: string, password: string) => Promise<boolean>;
+  clearLocalCredentials: () => void;
+  syncNow: () => Promise<SyncResult>;
+  refreshAgentRegistry: () => Promise<void>;
+  runAgentWorkflow: (mode: "full" | "department" | "agent", target?: { department?: number; agentId?: number }) => Promise<void>;
+  pauseAgentRun: () => void;
+  resumeAgentRun: () => void;
+  cancelAgentRun: () => void;
+  decideApproval: (id: string, decision: "approve" | "reject") => void;
 }
 
 const now = () => new Date().toISOString();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let rustAbort: AbortController | null = null;
+let agentAbort: AbortController | null = null;
+let agentControl: AgentControl | null = null;
 
 export const useStore = create<State>()(
   persist(
@@ -72,36 +109,251 @@ export const useStore = create<State>()(
       cancelRequested: false,
       activeStages: PIPELINE_STAGES.map((name, i) => ({ id: i + 1, name, status: "PENDING", detail: "" })),
       lastSync: null,
+      session: null,
+      syncStatus: "idle",
+      agentRegistry: AGENTS,
+      agentJobs: [],
+      approvals: [],
+      agentResults: [],
+      agentsRunning: false,
+      agentsPaused: false,
+      currentAgentId: null,
 
       setEntered: (v) => set({ entered: v }),
       setView: (v) => set({ view: v, entered: true }),
       pushActivity: (message, kind = "info") =>
         set((s) => ({ activity: [{ id: uid("act"), time: now(), message, kind }, ...s.activity].slice(0, 60) })),
-      addCompetitor: (c) => set((s) => ({ competitors: [c, ...s.competitors] })),
+      addCompetitor: (c) => set((s) => ({ competitors: [{ ...c, updatedAt: now() }, ...s.competitors] })),
       removeCompetitor: (id) => set((s) => ({ competitors: s.competitors.filter((c) => c.id !== id) })),
-      upsertDraft: (d) => set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? d : x)) : [d, ...s.drafts] })),
+      upsertDraft: (d) => {
+        const nd: Draft = { ...d, updatedAt: now() };
+        set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? nd : x)) : [nd, ...s.drafts] }));
+      },
       removeDraft: (id) => set((s) => ({ drafts: s.drafts.filter((d) => d.id !== id) })),
-      setSettings: (settings) => set({ settings }),
-      setTrends: (trends) => set({ trends }),
+      setSettings: (settings) => set({ settings: { ...settings, updatedAt: now() } }),
+      setTrends: (trends) => set({ trends: trends.map((t) => ({ ...t, updatedAt: now() })) }),
       cancelRun: () => {
         set({ cancelRequested: true });
         rustAbort?.abort();
-        void cancelRustRun(get().settings.backendUrl);
+        void cancelRustRun(get().settings.backendUrl, get().settings.engineToken);
       },
       deleteRun: (id) => set((s) => ({ runs: s.runs.filter((r) => r.id !== id) })),
       clearHistory: () => set({ runs: [], lastSync: null }),
       restoreBackup: (data) => {
-        if (!data || typeof data !== "object") return false;
+        // Validate (schema version + shape + secret stripping) BEFORE applying.
+        const v = validateBackup(data);
+        if (!v.ok || !v.payload) return false;
+        const p = v.payload;
         set({
-          trends: Array.isArray(data.trends) && data.trends.length ? data.trends : get().trends,
-          competitors: Array.isArray(data.competitors) ? data.competitors : get().competitors,
-          drafts: Array.isArray(data.drafts) ? data.drafts : get().drafts,
-          runs: Array.isArray(data.runs) ? data.runs : get().runs,
-          settings: data.settings ? { ...DEFAULT_SETTINGS, ...data.settings } : get().settings,
+          trends: p.trends && p.trends.length ? (p.trends as Trend[]) : get().trends,
+          competitors: p.competitors !== null ? (p.competitors as Competitor[]) : get().competitors,
+          drafts: p.drafts !== null ? (p.drafts as Draft[]) : get().drafts,
+          runs: p.runs !== null ? (p.runs as ResearchRun[]) : get().runs,
+          approvals: p.approvals !== null ? (p.approvals as ApprovalItem[]) : get().approvals,
+          agentJobs: p.agentJobs !== null ? (p.agentJobs as AgentJobRecord[]).slice(0, 20) : get().agentJobs,
+          settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings, updatedAt: p.settings.updatedAt ?? now() } : get().settings,
         });
+        if (v.warnings.length) get().pushActivity(`Backup restored with notes: ${v.warnings.join(" ")}`, "info");
         return true;
       },
       resetDemo: () => set({ trends: DEMO_TRENDS, competitors: DEMO_COMPETITORS, drafts: [], runs: [], lastSync: null }),
+
+      // ---- Single-owner auth (Supabase primary, local device gate fallback) ----
+      signIn: async (username, password) => {
+        const settings = get().settings;
+        const cfg = supabaseConfig(settings);
+        try {
+          if (cfg) {
+            const session = await signInWithPassword(cfg, settings, username, password);
+            set({ session, entered: true, syncStatus: "idle" });
+            get().pushActivity(`Signed in as ${session.username} (Supabase Auth).`, "success");
+            void get().syncNow(); // pull the shared database (Phase 5)
+            return { ok: true };
+          }
+          if (settings.localUsername && settings.localPasswordHash && settings.localPasswordSalt) {
+            if (username.trim().toLowerCase() !== settings.localUsername.toLowerCase()) {
+              return { ok: false, error: "Unknown username for this device." };
+            }
+            const hash = await hashLocalPassword(password, settings.localPasswordSalt);
+            if (hash !== settings.localPasswordHash) return { ok: false, error: "Incorrect password." };
+            const session: AuthSession = { mode: "local", username: settings.localUsername, expiresAt: Date.now() + 7 * 24 * 3600 * 1000 };
+            set({ session, entered: true });
+            get().pushActivity(`Signed in locally as ${session.username} (device gate — configure Supabase for sync + real account security).`, "success");
+            return { ok: true };
+          }
+          return { ok: false, error: "No authentication configured yet. In Settings, configure Supabase or set a local device password." };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      signOut: async () => {
+        const s = get();
+        const cfg = supabaseConfig(s.settings);
+        if (s.session?.mode === "supabase" && cfg) await signOutRemote(cfg, s.session.accessToken).catch(() => undefined);
+        set({ session: null, entered: false, syncStatus: "idle" });
+        s.pushActivity("Signed out. Session cleared.", "info");
+      },
+      ensureSession: async () => {
+        const s = get().session;
+        if (!s) return false;
+        if (sessionValid(s)) return true;
+        if (s.mode === "supabase") {
+          const cfg = supabaseConfig(get().settings);
+          if (cfg && s.refreshToken) {
+            try {
+              const ns = await refreshSession(cfg, s);
+              set({ session: ns });
+              return true;
+            } catch { /* fall through: return to lock screen */ }
+          }
+        }
+        set({ session: null });
+        return false;
+      },
+      setLocalCredentials: async (username, password) => {
+        const salt = randomSalt();
+        const hash = await hashLocalPassword(password, salt);
+        set((st) => ({ settings: { ...st.settings, localUsername: username.trim(), localPasswordHash: hash, localPasswordSalt: salt } }));
+        get().pushActivity("Local device password set (salted hash only — the plain password is never stored).", "success");
+        return true;
+      },
+      clearLocalCredentials: () => {
+        set((st) => {
+          const settings = { ...st.settings };
+          delete settings.localUsername;
+          delete settings.localPasswordHash;
+          delete settings.localPasswordSalt;
+          return { settings, session: st.session?.mode === "local" ? null : st.session };
+        });
+        get().pushActivity("Local device password removed.", "info");
+      },
+
+      // ---- PC/Android sync via Supabase (drafts foundation) ----
+      syncNow: async () => {
+        const s = get();
+        const cfg = supabaseConfig(s.settings);
+        if (!cfg || !s.session || s.session.mode !== "supabase") {
+          set({ syncStatus: "local-only" });
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Supabase sync unavailable — configure Supabase in Settings and sign in with it.", errors: ["Supabase sync unavailable — configure Supabase in Settings and sign in with it."], collections: [] } as SyncResult;
+        }
+        set({ syncStatus: "syncing" });
+        try {
+          let session = s.session;
+          if (!sessionValid(session)) {
+            session = await refreshSession(cfg, session);
+            set({ session });
+          }
+          const snapshot = { trends: get().trends, competitors: get().competitors, drafts: get().drafts, runs: get().runs, approvals: get().approvals, agentJobs: get().agentJobs, settings: get().settings };
+          const { result, snapshot: merged } = await syncAll(s.settings, session, snapshot);
+          set({
+            trends: merged.trends, competitors: merged.competitors, drafts: merged.drafts,
+            runs: merged.runs, approvals: merged.approvals, agentJobs: merged.agentJobs,
+            settings: merged.settings,
+            syncStatus: result.ok ? "synced" : "error",
+            lastSync: result.ok ? now() : s.lastSync,
+          });
+          const detail = result.collections?.map((c) => `${c.table} ${c.pushed}↑/${c.pulled}↓`).join(" · ") || "";
+          if (result.ok) {
+            s.pushActivity(`Supabase sync complete (${detail}).${result.conflicts ? ` ${result.conflicts} approval conflict(s) resolved by the newer decision — review in Agent Control.` : ""}`, "success");
+          } else {
+            s.pushActivity(`Supabase sync partial — ${result.errors?.length || 0} collection(s) need attention: ${result.errors?.[0] || ""} (other collections synced; local data untouched).`, "alert");
+          }
+          return result;
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e);
+          set({ syncStatus: "error" });
+          s.pushActivity(`Supabase sync failed: ${error}`, "alert");
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error, errors: [error], collections: [] } as SyncResult;
+        }
+      },
+
+      // ---- 40-agent workflow (Phase 2/3): Rust when reachable, TS fallback otherwise ----
+      refreshAgentRegistry: async () => {
+        const settings = get().settings;
+        if (settings.useRustEngine === false) return;
+        const remote = await fetchAgentRegistry(settings.backendUrl, settings.engineToken).catch(() => null);
+        if (remote) set({ agentRegistry: remote });
+      },
+      runAgentWorkflow: async (mode, target) => {
+        if (get().agentsRunning) return; // duplicate-run protection
+        const settings = get().settings;
+        const delayMs = settings.reduceMotion ? 40 : 150;
+        set({ agentsRunning: true, agentsPaused: false, agentResults: [], currentAgentId: null });
+        const scope = mode === "full" ? "full 40-agent workflow" : mode === "department" ? `department ${target?.department}` : `agent ${target?.agentId}`;
+        get().pushActivity(`Agent workflow started (${scope}). Agents prepare work and approval drafts only — nothing is sent externally.`, "system");
+        const onStarted = (a: AgentDef) => set({ currentAgentId: a.id });
+        const onFinished = (r: AgentResultRecord) => set((st) => ({ currentAgentId: null, agentResults: [...st.agentResults.filter((x) => x.agentId !== r.agentId), r] }));
+        const finish = (job: AgentJobRecord) => {
+          set((st) => ({
+            agentsRunning: false, agentsPaused: false, currentAgentId: null,
+            agentResults: job.results,
+            agentJobs: [job, ...st.agentJobs].slice(0, 20),
+            approvals: [...job.approvals, ...st.approvals],
+            drafts: [...job.drafts.filter((d) => !st.drafts.some((x) => x.id === d.id)), ...st.drafts],
+          }));
+          get().pushActivity(`Agent workflow ${job.status.toLowerCase()}: ${job.results.filter((r) => r.status === "COMPLETED" || r.status === "PARTIALLY COMPLETED").length}/${job.results.length} agents produced results, ${job.drafts.length} drafts, ${job.approvals.length} approval(s) queued.`, job.status === "CANCELLED" ? "alert" : "success");
+          if (settings.autoSync) void get().syncNow();
+        };
+        const ctx = { trends: get().trends, competitors: get().competitors, voice: settings.voice, weights: settings.weights };
+        let usedRust = false;
+        if (settings.useRustEngine !== false) {
+          const reachable = await checkRustEngine(settings.backendUrl, settings.engineToken).catch(() => false);
+          if (reachable) {
+            usedRust = true;
+            try {
+              agentAbort = new AbortController();
+              const job = await runAgentsViaRust({
+                backendUrl: settings.backendUrl,
+                engineToken: settings.engineToken,
+                input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs, dailySpendLimitUsd: settings.dailySpendLimitUsd || 0, monthlySpendLimitUsd: settings.monthlySpendLimitUsd || 0 },
+                signal: agentAbort.signal,
+                onStarted, onFinished,
+              });
+              agentAbort = null;
+              finish(job);
+              return;
+            } catch (e) {
+              agentAbort = null;
+              const aborted = agentControl?.cancelled || (e instanceof DOMException && e.name === "AbortError") || String(e).includes("abort");
+              if (aborted || get().agentResults.length > 0) {
+                set({ agentsRunning: false, agentsPaused: false, currentAgentId: null });
+                get().pushActivity("Agent workflow cancelled. Partial results preserved where received; the engine retains the server-side job and any queued approvals.", "alert");
+                return;
+              }
+              get().pushActivity(`Rust agent stream failed (${e instanceof Error ? e.message : String(e)}) — falling back to the built-in agent runner.`, "alert");
+            }
+          }
+        }
+        void usedRust;
+        agentControl = { cancelled: false, paused: false };
+        const job = await runAgentsLocal({ ctx, mode, department: target?.department, agentId: target?.agentId, control: agentControl, delayMs, onStarted, onFinished });
+        agentControl = null;
+        finish(job);
+      },
+      pauseAgentRun: () => {
+        if (agentControl) agentControl.paused = true;
+        set({ agentsPaused: true });
+        void pauseRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        get().pushActivity("Agent workflow paused (takes effect between agents).", "info");
+      },
+      resumeAgentRun: () => {
+        if (agentControl) agentControl.paused = false;
+        set({ agentsPaused: false });
+        void resumeRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        get().pushActivity("Agent workflow resumed.", "info");
+      },
+      cancelAgentRun: () => {
+        if (agentControl) agentControl.cancelled = true;
+        agentAbort?.abort();
+        void cancelRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        set({ agentsPaused: false });
+        get().pushActivity("Agent workflow cancellation requested.", "alert");
+      },
+      decideApproval: (id, decision) => {
+        void decideApprovalViaRust(get().settings.backendUrl, id, decision, get().settings.engineToken);
+        set((st) => ({ approvals: st.approvals.map((a) => (a.id === id ? { ...a, status: decision === "approve" ? "approved" as const : "rejected" as const, decidedAt: now() } : a)) }));
+        get().pushActivity(decision === "approve" ? "Approval granted — item is ready for YOU to send manually. Nothing was sent automatically." : "Approval rejected — item will not be sent.", decision === "approve" ? "success" : "alert");
+      },
 
       // ---- Entry point: delegate to the Rust engine when reachable ----
       initiate: async () => {
@@ -111,7 +363,7 @@ export const useStore = create<State>()(
           await get().initiateLocal();
           return;
         }
-        const reachable = await checkRustEngine(settings.backendUrl).catch(() => false);
+        const reachable = await checkRustEngine(settings.backendUrl, settings.engineToken).catch(() => false);
         if (!reachable) {
           get().pushActivity(`Rust engine not reachable at ${settings.backendUrl} — using built-in browser pipeline. Start it locally: cd engine && cargo run --release -- serve`, "alert");
           await get().initiateLocal();
@@ -130,6 +382,7 @@ export const useStore = create<State>()(
         try {
           const output = await runPipelineViaRust({
             backendUrl: settings.backendUrl,
+            engineToken: settings.engineToken,
             signal: rustAbort.signal,
             input: {
               trends: get().trends,
@@ -173,6 +426,7 @@ export const useStore = create<State>()(
             ],
           }));
           get().pushActivity(`Intelligence cycle ${output.run.status.toLowerCase()} (Rust engine): ${output.run.draftsGenerated} drafts ready for review.`, "success");
+          if (settings.autoSync) void get().syncNow();
         } catch (e) {
           rustAbort = null;
           if (get().cancelRequested) {
@@ -270,8 +524,9 @@ export const useStore = create<State>()(
         };
         set((st) => ({ runs: [run, ...st.runs], running: false, lastSync: now(), cancelRequested: false }));
         get().pushActivity(`Intelligence cycle ${run.status.toLowerCase()}: ${run.draftsGenerated} drafts ready for review.`, cancelled ? "alert" : "success");
+        if (get().settings.autoSync) void get().syncNow();
       },
     }),
-    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync }) }
+    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync, session: s.session, syncStatus: s.syncStatus, approvals: s.approvals, agentJobs: s.agentJobs }) }
   )
 );

@@ -82,6 +82,14 @@ pub fn capitalize(s: &str) -> String {
     }
 }
 
+
+/// Lock a mutex, recovering the guard if a previous holder panicked
+/// (poisoned mutex). Engine state must survive a panicked handler
+/// thread: a poisoned lock must never cascade into every later request.
+pub fn lock_recover<'a, T>(m: &'a std::sync::Mutex<T>) -> std::sync::MutexGuard<'a, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +112,21 @@ mod tests {
         let b = uid("run");
         assert!(a.starts_with("run-") && b.starts_with("run-"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn lock_recover_survives_poisoned_mutex() {
+        use std::sync::{Arc, Mutex};
+        let m = Arc::new(Mutex::new(1i32));
+        let m2 = Arc::clone(&m);
+        let h = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("simulated handler panic while holding the lock");
+        });
+        assert!(h.join().is_err());
+        let mut g = lock_recover(&m);
+        *g = 42;
+        assert_eq!(*g, 42);
     }
 
     #[test]
