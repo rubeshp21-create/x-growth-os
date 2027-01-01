@@ -1,3 +1,4 @@
+import asyncio
 import os
 import unittest
 from types import SimpleNamespace
@@ -7,6 +8,32 @@ os.environ["XGROWTH_DB"] = ":memory:"
 
 import main
 from fastapi import HTTPException
+
+
+def get_status(client_host, headers=()):
+    messages = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/trends",
+        "raw_path": b"/trends",
+        "query_string": b"",
+        "headers": [(key.lower().encode(), value.encode()) for key, value in headers],
+        "client": (client_host, 12345),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(main.app(scope, receive, send))
+    return next(message["status"] for message in messages if message["type"] == "http.response.start")
 
 
 class BackendAuthTests(unittest.TestCase):
@@ -33,6 +60,17 @@ class BackendAuthTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 main.require_token(remote, "wrong-token")
         self.assertEqual(error.exception.status_code, 401)
+
+    def test_api_rejects_remote_and_reverse_proxy_requests_without_token(self):
+        with patch.object(main, "API_TOKEN", ""):
+            self.assertEqual(get_status("127.0.0.1"), 200)
+            self.assertEqual(get_status("192.0.2.1"), 401)
+            self.assertEqual(get_status("127.0.0.1", [("X-Forwarded-For", "192.0.2.1")]), 401)
+
+    def test_api_rejects_invalid_token_and_accepts_matching_token(self):
+        with patch.object(main, "API_TOKEN", "test-token"):
+            self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "wrong")]), 401)
+            self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "test-token")]), 200)
 
 
 if __name__ == "__main__":

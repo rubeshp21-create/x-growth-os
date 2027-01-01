@@ -13,6 +13,7 @@ Use three components:
 GitHub Pages is the simplest frontend host. Supabase is already integrated. For a public Rust engine, use a free-tier container host with HTTPS and a persistent environment-variable secret store. Confirm the provider's current free-tier limits before selecting it: sleeping services, bandwidth, build minutes, storage, and cold-start behavior vary.
 
 Do not expose the legacy `backend/` FastAPI process publicly; it is reference code and the Rust engine is the production backend.
+If you still run the legacy backend behind any reverse proxy, configure `XGROWTH_API_TOKEN`; tokenless access is limited to direct loopback clients, and proxy forwarding headers are not trusted as client identity.
 
 ## Required environment variables
 

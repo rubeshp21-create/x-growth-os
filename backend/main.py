@@ -126,13 +126,27 @@ class JSONResponseLike:
 def require_token(request: Request, x_growth_os_token: str | None = Header(default=None)) -> None:
     """If XGROWTH_API_TOKEN is set, every non-health request must present it.
 
-    Tokenless mode is restricted to loopback clients; remote access requires
-    a configured token and HTTPS.
+    Tokenless mode is restricted to direct loopback clients; reverse-proxied
+    access requires a configured token and HTTPS.
     """
     if API_TOKEN:
         if not x_growth_os_token or not hmac.compare_digest(x_growth_os_token, API_TOKEN):
             raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
         return
+    headers = getattr(request, "headers", {})
+    if any(
+        name.lower() == "forwarded"
+        or name.lower().startswith("x-forwarded-")
+        or name.lower() in {
+            "x-real-ip",
+            "x-client-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "x-envoy-external-address",
+        }
+        for name in headers
+    ):
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN when using a proxy.")
     host = request.client.host if request.client else ""
     if not is_loopback_host(host):
         raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
