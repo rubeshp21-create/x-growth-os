@@ -15,6 +15,7 @@ GitHub Pages is the simplest frontend host. Supabase is already integrated. For 
 Do not expose the legacy `backend/` FastAPI process publicly; it is reference code and the Rust engine is the production backend.
 If you still run the legacy backend behind any reverse proxy, configure `XGROWTH_API_TOKEN`; tokenless access is limited to direct loopback clients, and proxy forwarding headers are not trusted as client identity.
 For explicitly authorized local-only legacy use, set `XGROWTH_ALLOW_TOKENLESS_LOOPBACK=1` and keep the listener bound to loopback. Never set this flag for a reverse-proxied or remotely reachable listener; use `XGROWTH_API_TOKEN` instead.
+For legacy reverse-proxy deployments, set `XGROWTH_PROXY_MODE=1`, configure `XGROWTH_API_TOKEN`, and set `XGROWTH_REQUIRE_TLS=1` so the ASGI scheme must be HTTPS. The public ingress should terminate TLS and should not pass forwarding identity headers as authentication.
 
 ## Required environment variables
 

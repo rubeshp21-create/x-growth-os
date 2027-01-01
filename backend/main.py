@@ -128,13 +128,19 @@ class JSONResponseLike:
 def require_token(request: Request, x_growth_os_token: str | None = Header(default=None)) -> None:
     """If XGROWTH_API_TOKEN is set, every non-health request must present it.
 
-    Tokenless mode is restricted to direct loopback clients; reverse-proxied
-    access requires a configured token and HTTPS.
+    Reverse-proxy mode requires a configured token. Tokenless mode is restricted
+    to an explicitly enabled direct-loopback deployment.
     """
+    proxy_mode = os.environ.get("XGROWTH_PROXY_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+    require_tls = os.environ.get("XGROWTH_REQUIRE_TLS", "").strip().lower() in {"1", "true", "yes", "on"}
     if API_TOKEN:
         if not x_growth_os_token or not hmac.compare_digest(x_growth_os_token, API_TOKEN):
             raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+        if require_tls and getattr(request, "url", None) is not None and request.url.scheme != "https":
+            raise HTTPException(status_code=401, detail="HTTPS is required for this deployment.")
         return
+    if proxy_mode:
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for proxy mode.")
     headers = getattr(request, "headers", {})
     malformed_proxy_headers = any(
         name.lower() == "forwarded"

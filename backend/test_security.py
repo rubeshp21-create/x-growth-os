@@ -10,7 +10,7 @@ import main
 from fastapi import HTTPException
 
 
-def get_status(client_host, headers=()):
+def get_status(client_host, headers=(), scheme="http"):
     messages = []
 
     async def receive():
@@ -24,7 +24,7 @@ def get_status(client_host, headers=()):
         "asgi": {"version": "3.0", "spec_version": "2.3"},
         "http_version": "1.1",
         "method": "GET",
-        "scheme": "http",
+        "scheme": scheme,
         "path": "/trends",
         "raw_path": b"/trends",
         "query_string": b"",
@@ -79,6 +79,18 @@ class BackendAuthTests(unittest.TestCase):
         with patch.object(main, "API_TOKEN", "test-token"):
             self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "wrong")]), 401)
             self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "test-token")]), 200)
+
+    def test_proxy_mode_and_tls_enforcement(self):
+        with patch.object(main, "API_TOKEN", ""):
+            with patch.dict(os.environ, {"XGROWTH_PROXY_MODE": "1"}):
+                self.assertEqual(get_status("127.0.0.1"), 401)
+        with patch.object(main, "API_TOKEN", "test-token"):
+            with patch.dict(os.environ, {"XGROWTH_REQUIRE_TLS": "1"}):
+                self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "test-token")]), 401)
+                self.assertEqual(
+                    get_status("192.0.2.1", [("X-Growth-OS-Token", "test-token")], scheme="https"),
+                    200,
+                )
 
 
 if __name__ == "__main__":
