@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Phase 6 tests: complete backups (approvals + agent jobs sections,
 // v1 null tolerance, secret stripping), engine /backup endpoints and
 // schema-version surfacing (static assertions on the wiring).
@@ -11,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const out = join(mkdtempSync(join(tmpdir(), "xgos-p6-")), "backup.mjs");
-execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", "src/lib/backup.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+execFileSync(esbuildBin, ["src/lib/backup.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
 const backup = await import(pathToFileURL(out).href);
 
 const settings = (extra = {}) => ({

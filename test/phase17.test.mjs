@@ -6,10 +6,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { esbuildBin } from "./esbuild.mjs";
 
 const bundle = (entry, name) => {
   const out = join(mkdtempSync(join(tmpdir(), `xgos-${name}-`)), `${name}.mjs`);
-  execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+  execFileSync(esbuildBin, [entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
   return out;
 };
 

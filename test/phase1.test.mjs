@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Phase 1 tests (40-agent upgrade): backup secrecy/validation, sync merge,
 // Supabase config helpers, and migration RLS sanity.
 // Transpiles the real TS modules with esbuild (a Vite dependency), same
@@ -13,7 +14,7 @@ import { join } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "xgos-p1-"));
 const bundle = (entry, name) => {
   const out = join(dir, name);
-  execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+  execFileSync(esbuildBin, [entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
   return out;
 };
 const backup = await import(pathToFileURL(bundle("src/lib/backup.ts", "backup.mjs")).href);

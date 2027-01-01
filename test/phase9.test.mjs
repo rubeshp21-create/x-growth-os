@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Phase 9 tests (appended per sub-part).
 // 9A: remote engine token — device-only secret handling + header plumbing.
 import { test } from "node:test";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 
 const bundle = (entry, name) => {
   const out = join(mkdtempSync(join(tmpdir(), `xgos-${name}-`)), `${name}.mjs`);
-  execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+  execFileSync(esbuildBin, [entry, "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
   return out;
 };
 const sync = await import(pathToFileURL(bundle("src/lib/sync.ts", "sync")).href);

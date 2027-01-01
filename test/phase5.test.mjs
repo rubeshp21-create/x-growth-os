@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Phase 5 tests: full PC/Android sync merge rules (versioned records,
 // immutable unions, approval conflicts, settings last-write-wins with
 // device-field preservation) + migration 0002 sanity.
@@ -11,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const out = join(mkdtempSync(join(tmpdir(), "xgos-p5-")), "sync.mjs");
-execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", "src/lib/sync.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+execFileSync(esbuildBin, ["src/lib/sync.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
 const sync = await import(pathToFileURL(out).href);
 
 const settings = (extra = {}) => ({

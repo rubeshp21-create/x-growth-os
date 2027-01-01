@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Phase 2 tests (40-agent upgrade): registry integrity + parity with the
 // Rust registry contract, TS fallback orchestration (dependency order,
 // approval gates, partial-honesty, pause/cancel). Existing tests untouched.
@@ -10,11 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const out = join(mkdtempSync(join(tmpdir(), "xgos-p2-")), "runner.mjs");
-execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", "src/lib/agentRunner.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+execFileSync(esbuildBin, ["src/lib/agentRunner.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
 const runner = await import(pathToFileURL(out).href);
 // Load the registry directly as well:
 const regOut = join(mkdtempSync(join(tmpdir(), "xgos-p2c-")), "registry.mjs");
-execFileSync(process.execPath, ["node_modules/esbuild/bin/esbuild", "src/agents/registry.ts", "--bundle", "--format=esm", `--outfile=${regOut}`], { stdio: "pipe" });
+execFileSync(esbuildBin, ["src/agents/registry.ts", "--bundle", "--format=esm", `--outfile=${regOut}`], { stdio: "pipe" });
 const registry = await import(pathToFileURL(regOut).href);
 const DEFS = registry.AGENTS;
 

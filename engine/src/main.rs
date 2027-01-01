@@ -309,6 +309,15 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         .unwrap_or(8000);
     let token = std::env::var("XGROWTH_API_TOKEN").ok().filter(|t| !t.is_empty());
     let cors = std::env::var("CORS_ORIGIN").unwrap_or_else(|_| "*".into());
+    let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if !loopback && token.is_none() {
+        eprintln!("refusing to bind {host}:{port} without XGROWTH_API_TOKEN");
+        return ExitCode::from(1);
+    }
+    if !loopback && cors.trim() == "*" {
+        eprintln!("refusing to bind {host}:{port} with wildcard CORS; set CORS_ORIGIN to the HTTPS frontend origin");
+        return ExitCode::from(1);
+    }
     match server::serve(&host, port, token, cors) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
