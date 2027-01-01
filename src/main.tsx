@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
+import { serviceWorkerRegistration } from "./lib/serviceWorker";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -13,6 +14,7 @@ createRoot(document.getElementById("root")!).render(
 // served over HTTPS or localhost; failures are silent by design.
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register(new URL("./sw.js", import.meta.url).toString() /* @vite-ignore */).catch(() => undefined);
+    const registration = serviceWorkerRegistration(import.meta.env.BASE_URL, document.baseURI);
+    navigator.serviceWorker.register(registration.scriptUrl, { scope: registration.scope }).catch(() => undefined);
   });
 }
