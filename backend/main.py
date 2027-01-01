@@ -133,6 +133,8 @@ def require_token(request: Request, x_growth_os_token: str | None = Header(defau
     """
     proxy_mode = os.environ.get("XGROWTH_PROXY_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
     require_tls = os.environ.get("XGROWTH_REQUIRE_TLS", "").strip().lower() in {"1", "true", "yes", "on"}
+    if proxy_mode and not require_tls:
+        raise HTTPException(status_code=401, detail="Set XGROWTH_REQUIRE_TLS=1 for proxy mode.")
     if API_TOKEN:
         if not x_growth_os_token or not hmac.compare_digest(x_growth_os_token, API_TOKEN):
             raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")

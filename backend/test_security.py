@@ -85,6 +85,9 @@ class BackendAuthTests(unittest.TestCase):
             with patch.dict(os.environ, {"XGROWTH_PROXY_MODE": "1"}):
                 self.assertEqual(get_status("127.0.0.1"), 401)
         with patch.object(main, "API_TOKEN", "test-token"):
+            with patch.dict(os.environ, {"XGROWTH_PROXY_MODE": "1"}):
+                self.assertEqual(get_status("127.0.0.1", [("X-Growth-OS-Token", "test-token")]), 401)
+        with patch.object(main, "API_TOKEN", "test-token"):
             with patch.dict(os.environ, {"XGROWTH_REQUIRE_TLS": "1"}):
                 self.assertEqual(get_status("192.0.2.1", [("X-Growth-OS-Token", "test-token")]), 401)
                 self.assertEqual(

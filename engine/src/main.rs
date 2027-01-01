@@ -92,7 +92,16 @@ fn resolve_cors_origin(configured: Option<String>) -> String {
 }
 
 fn has_explicit_public_cors(configured: Option<&str>) -> bool {
-    matches!(configured.map(str::trim), Some(origin) if !origin.is_empty() && origin != "*")
+    let Some(origin) = configured.map(str::trim).filter(|origin| !origin.is_empty()) else {
+        return false;
+    };
+    if origin == "*" || !origin.starts_with("https://") {
+        return false;
+    }
+    let host = &origin["https://".len()..];
+    !host.is_empty()
+        && !host.contains('/')
+        && !host.contains(char::is_whitespace)
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -402,6 +411,7 @@ mod tests {
         assert!(!has_explicit_public_cors(None));
         assert!(!has_explicit_public_cors(Some(" ")));
         assert!(!has_explicit_public_cors(Some("*")));
+        assert!(!has_explicit_public_cors(Some("http://example.com")));
         assert!(has_explicit_public_cors(Some("https://owner.github.io")));
     }
 
