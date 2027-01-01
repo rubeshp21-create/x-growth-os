@@ -36,6 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use rustls::ServerConfig;
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
 use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
 use crate::usage::{UsageLedger, UsageSummary};
@@ -96,8 +98,10 @@ pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) 
     );
     for stream in listener.incoming() {
         match stream {
-            Ok(mut s) => {
+            Ok(s) => {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
                 if !state.allow_request() {
+                    let mut s = EngineStream::Plain(s);
                     let _ = json_response(
                         &mut s,
                         &state,
@@ -109,7 +113,99 @@ pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) 
                 }
                 let st = Arc::clone(&state);
                 thread::spawn(move || {
-                    let _ = handle_connection(s, &st);
+                    let mut s = EngineStream::Plain(s);
+                    let _ = handle_connection(&mut s, &st);
+                });
+            }
+            Err(e) => eprintln!("accept error: {e}"),
+        }
+    }
+    Ok(())
+}
+
+enum EngineStream {
+    Plain(TcpStream),
+    Tls(rustls::StreamOwned<rustls::ServerConnection, TcpStream>),
+}
+
+impl Read for EngineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(buf),
+            Self::Tls(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for EngineStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(buf),
+            Self::Tls(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.flush(),
+            Self::Tls(stream) => stream.flush(),
+        }
+    }
+}
+
+pub fn load_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<ServerConfig>, String> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+        .map_err(|_| "TLS certificate file is missing or unreadable".to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "TLS certificate file is not valid PEM".to_string())?;
+    if certs.is_empty() {
+        return Err("TLS certificate file contains no certificates".to_string());
+    }
+
+    let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_file(key_path)
+        .map_err(|_| "TLS private-key file is missing, unreadable, or not valid PEM".to_string())?;
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "TLS protocol configuration is not supported".to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|_| "TLS certificate and private key are invalid or do not match".to_string())?;
+    Ok(Arc::new(config))
+}
+
+pub fn serve_tls(
+    host: &str,
+    port: u16,
+    token: Option<String>,
+    cors_origin: String,
+    config: Arc<ServerConfig>,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind((host, port))?;
+    let state = Arc::new(EngineState::new(token, cors_origin));
+    eprintln!(
+        "X GROWTH OS Rust engine listening with HTTPS on https://{host}:{port} (engine=rust, version={VERSION})"
+    );
+    for stream in listener.incoming() {
+        match stream {
+            Ok(raw) => {
+                let raw = raw;
+                let _ = raw.set_read_timeout(Some(Duration::from_secs(15)));
+                let st = Arc::clone(&state);
+                let config = Arc::clone(&config);
+                thread::spawn(move || {
+                    if !st.allow_request() {
+                        return;
+                    }
+                    let connection = match rustls::ServerConnection::new(config) {
+                        Ok(connection) => connection,
+                        Err(_) => return,
+                    };
+                    let mut tls = rustls::StreamOwned::new(connection, raw);
+                    let _ = tls.conn.complete_io(&mut tls.sock);
+                    let mut stream = EngineStream::Tls(tls);
+                    let _ = handle_connection(&mut stream, &st);
                 });
             }
             Err(e) => eprintln!("accept error: {e}"),
@@ -167,8 +263,8 @@ impl RequestRateLimiter {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
+fn read_request(stream: &mut EngineStream) -> Option<Request> {
+    // 15-second read timeout is applied by the listener before dispatch.
     let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -248,7 +344,7 @@ fn origin_allowed(req: &Request, state: &EngineState) -> bool {
 }
 
 fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut EngineStream,
     state: &EngineState,
     code: u16,
     reason: &str,
@@ -265,7 +361,7 @@ fn write_response(
     stream.flush()
 }
 
-fn json_response(stream: &mut TcpStream, state: &EngineState, code: u16, reason: &str, value: &Value) -> std::io::Result<()> {
+fn json_response(stream: &mut EngineStream, state: &EngineState, code: u16, reason: &str, value: &Value) -> std::io::Result<()> {
     write_response(stream, state, code, reason, "application/json", &value.to_string())
 }
 
@@ -287,8 +383,8 @@ fn authorized(req: &Request, state: &EngineState) -> bool {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io::Result<()> {
-    let req = match read_request(&mut stream) {
+fn handle_connection(mut stream: &mut EngineStream, state: &Arc<EngineState>) -> std::io::Result<()> {
+    let req = match read_request(stream) {
         Some(r) => r,
         None => return Ok(()),
     };
@@ -497,7 +593,7 @@ fn store_output(state: &EngineState, run: &ResearchRun, drafts: &[Draft]) {
     }
 }
 
-fn handle_sync_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_sync_run(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let _guard = match RunGuard::try_acquire(&state.running) {
         Some(g) => g,
         None => {
@@ -512,7 +608,7 @@ fn handle_sync_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Reque
     json_response(stream, state, 200, "OK", &serde_json::to_value(&out).unwrap_or(Value::Null))
 }
 
-fn write_chunk(stream: &mut TcpStream, data: &[u8]) -> bool {
+fn write_chunk(stream: &mut EngineStream, data: &[u8]) -> bool {
     let head = format!("{:x}\r\n", data.len());
     stream.write_all(head.as_bytes()).is_ok()
         && stream.write_all(data).is_ok()
@@ -520,7 +616,7 @@ fn write_chunk(stream: &mut TcpStream, data: &[u8]) -> bool {
         && stream.flush().is_ok()
 }
 
-fn handle_sse_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_sse_run(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let _guard = match RunGuard::try_acquire(&state.running) {
         Some(g) => g,
         None => {
@@ -559,7 +655,7 @@ fn handle_sse_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Reques
     stream.flush()
 }
 
-fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_sse_agents(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     // Shared duplicate-run guard with the 10-stage pipeline.
     let _guard = match RunGuard::try_acquire(&state.running) {
         Some(g) => g,
@@ -625,7 +721,7 @@ fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Req
     stream.flush()
 }
 
-fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_decide(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let body = req.body_json();
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -718,7 +814,7 @@ fn parse_import_runs(body: &Value) -> Result<Vec<ResearchRun>, String> {
     Ok(runs)
 }
 
-fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_backup_import(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     if RunGuard::is_running(&state.running) {
         return json_response(stream, state, 409, "Conflict", &json!({
             "detail": "A run is in progress — wait for it to finish before importing a backup."
@@ -774,7 +870,7 @@ fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &
     }))
 }
 
-fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_score(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let body = req.body_json();
     let trend: crate::types::Trend = match serde_json::from_value(body["trend"].clone()) {
         Ok(t) => t,
@@ -789,7 +885,7 @@ fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request)
     json_response(stream, state, 200, "OK", &serde_json::to_value(score).unwrap_or(Value::Null))
 }
 
-fn handle_generate(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_generate(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let body = req.body_json();
     let trends: Vec<crate::types::Trend> =
         serde_json::from_value(body["trends"].clone()).unwrap_or_else(|_| demo_trends());
@@ -802,7 +898,7 @@ fn handle_generate(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Reque
     json_response(stream, state, 200, "OK", &json!({"drafts": drafts}))
 }
 
-fn handle_transform(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+fn handle_transform(stream: &mut EngineStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let body = req.body_json();
     let op = body["op"].as_str().unwrap_or("");
     let text = body["text"].as_str().unwrap_or("");
@@ -893,21 +989,23 @@ mod request_tests {
 
     #[test]
     fn read_request_rejects_oversized_body_without_reading_it() {
-        let (mut client, mut server) = loopback_pair();
+        let (mut client, server) = loopback_pair();
         client
             .write_all(b"POST /backup/import HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n")
             .unwrap();
         // No body is ever sent: with the cap, read_request must refuse
         // immediately instead of blocking for (or buffering) the body.
+        let mut server = EngineStream::Plain(server);
         assert!(read_request(&mut server).is_none());
     }
 
     #[test]
     fn read_request_parses_small_body() {
-        let (mut client, mut server) = loopback_pair();
+        let (mut client, server) = loopback_pair();
         client
             .write_all(b"POST /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
             .unwrap();
+        let mut server = EngineStream::Plain(server);
         let req = read_request(&mut server).expect("valid request must parse");
         assert_eq!(req.body, b"hello");
     }
@@ -939,5 +1037,28 @@ mod request_tests {
         }
         assert!(!limiter.allow_at(start + Duration::from_secs(1)));
         assert!(limiter.allow_at(start + REQUEST_RATE_WINDOW));
+    }
+
+    #[test]
+    fn tls_config_rejects_missing_certificate_and_key_files() {
+        let missing = std::env::temp_dir().join("x-growth-os-missing-cert.pem");
+        let missing_key = std::env::temp_dir().join("x-growth-os-missing-key.pem");
+        assert!(load_tls_config(
+            missing.to_str().unwrap(),
+            missing_key.to_str().unwrap()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tls_config_rejects_invalid_pem_content() {
+        let dir = std::env::temp_dir();
+        let cert = dir.join("x-growth-os-invalid-cert.pem");
+        let key = dir.join("x-growth-os-invalid-key.pem");
+        std::fs::write(&cert, b"not a certificate").unwrap();
+        std::fs::write(&key, b"not a private key").unwrap();
+        assert!(load_tls_config(cert.to_str().unwrap(), key.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_file(cert);
+        let _ = std::fs::remove_file(key);
     }
 }

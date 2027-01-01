@@ -57,7 +57,9 @@ test("engine token check is constant-time and bind defaults to loopback", () => 
 test("engine CORS defaults to local frontend and rejects untrusted browser origins", () => {
   const main = readFileSync("engine/src/main.rs", "utf8");
   assert.ok(main.includes('const DEFAULT_CORS_ORIGIN: &str = "http://localhost:5173"'));
-  assert.ok(main.includes("has_explicit_public_cors(configured_cors.as_deref())"));
+  assert.ok(main.includes("validate_public_tls"));
+  assert.ok(main.includes("XGROWTH_TLS_CERT"));
+  assert.ok(main.includes("XGROWTH_TLS_KEY"));
   const server = readFileSync("engine/src/server.rs", "utf8");
   assert.ok(server.includes("if !origin_allowed(&req, state)"));
   assert.ok(server.includes("browser_origin_must_match_configured_cors_origin"));

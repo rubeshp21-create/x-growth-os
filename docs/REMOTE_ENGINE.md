@@ -30,22 +30,29 @@ Generate a token (PowerShell):
 `[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))`
 or bash: `openssl rand -base64 32`. Treat it like a password.
 
-## Setup — engine on your PC, browser on your home network
+## Setup — engine on your PC, browser on your LAN
 
 1. Build once: `cargo build --release --manifest-path engine/Cargo.toml`
-2. Start it with a token, exposed on the LAN:
+2. Prefer HTTPS. Obtain a valid certificate and private key for a hostname
+   trusted by the browser, then start the public/listener bind:
    - PowerShell:
      ```powershell
      $env:XGROWTH_API_TOKEN = "<your-token>"
-     $env:CORS_ORIGIN = "http://localhost:5173"
-     .\engine\target\release\x-growth-os-engine.exe serve --host 0.0.0.0 --port 8000
+     $env:CORS_ORIGIN = "https://app.example.com"
+     $env:XGROWTH_TLS_CERT = "C:\secure\fullchain.pem"
+     $env:XGROWTH_TLS_KEY = "C:\secure\private-key.pem"
+     .\engine\target\release\x-growth-os-engine.exe serve --host 0.0.0.0 --port 8443
      ```
-   - bash: `XGROWTH_API_TOKEN=<your-token> CORS_ORIGIN=http://localhost:5173 ./engine/target/release/x-growth-os-engine serve --host 0.0.0.0 --port 8000`
-3. Windows Firewall will ask to allow the binary on **Private**
-   networks — allow it (your home Wi-Fi). Block it on Public networks.
-4. In the app: Settings → Backend URL = `http://<PC-LAN-IP>:8000`
-   (e.g. `http://192.168.1.20:8000`), Engine access token = your token.
-   **Test Connection** and the Connection Diagnostics panel verify it.
+   - bash:
+     ```bash
+     XGROWTH_API_TOKEN=<your-token> CORS_ORIGIN=https://app.example.com \
+       XGROWTH_TLS_CERT=/secure/fullchain.pem XGROWTH_TLS_KEY=/secure/private-key.pem \
+       ./engine/target/release/x-growth-os-engine serve --host 0.0.0.0 --port 8443
+     ```
+   Missing/invalid cert/key files, wildcard CORS, or missing token refuse startup.
+3. Windows Firewall only allow Private networks for trusted LAN use.
+4. In the app: Settings → Backend URL = `https://<trusted-hostname>:8443`,
+   Engine access token = your token. Plaintext `http://` public bindings are not supported.
 
 ## Setup — Android APK → PC engine (HTTPS required)
 

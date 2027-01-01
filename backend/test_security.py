@@ -48,7 +48,8 @@ class BackendAuthTests(unittest.TestCase):
         local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
         remote = SimpleNamespace(client=SimpleNamespace(host="192.0.2.1"))
         with patch.object(main, "API_TOKEN", ""):
-            main.require_token(local, None)
+            with patch.dict(os.environ, {"XGROWTH_ALLOW_TOKENLESS_LOOPBACK": "1"}):
+                main.require_token(local, None)
             with self.assertRaises(HTTPException) as error:
                 main.require_token(remote, None)
         self.assertEqual(error.exception.status_code, 401)
@@ -63,7 +64,14 @@ class BackendAuthTests(unittest.TestCase):
 
     def test_api_rejects_remote_and_reverse_proxy_requests_without_token(self):
         with patch.object(main, "API_TOKEN", ""):
-            self.assertEqual(get_status("127.0.0.1"), 200)
+            with patch.dict(os.environ, {"XGROWTH_ALLOW_TOKENLESS_LOOPBACK": "1"}):
+                self.assertEqual(get_status("127.0.0.1"), 200)
+                self.assertEqual(get_status("127.0.0.1", [("Forwarded", "for=192.0.2.1")]), 401)
+                self.assertEqual(get_status("127.0.0.1", [("X-Real-IP", "not-an-ip")]), 401)
+            with patch.dict(os.environ, {"XGROWTH_ALLOW_TOKENLESS_LOOPBACK": "1"}, clear=False):
+                with patch.dict(os.environ, {"XGROWTH_BIND_HOST": "0.0.0.0"}):
+                    self.assertEqual(get_status("127.0.0.1"), 401)
+            self.assertEqual(get_status("127.0.0.1"), 401)
             self.assertEqual(get_status("192.0.2.1"), 401)
             self.assertEqual(get_status("127.0.0.1", [("X-Forwarded-For", "192.0.2.1")]), 401)
 

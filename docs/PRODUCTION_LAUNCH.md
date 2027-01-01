@@ -14,6 +14,7 @@ GitHub Pages is the simplest frontend host. Supabase is already integrated. For 
 
 Do not expose the legacy `backend/` FastAPI process publicly; it is reference code and the Rust engine is the production backend.
 If you still run the legacy backend behind any reverse proxy, configure `XGROWTH_API_TOKEN`; tokenless access is limited to direct loopback clients, and proxy forwarding headers are not trusted as client identity.
+For explicitly authorized local-only legacy use, set `XGROWTH_ALLOW_TOKENLESS_LOOPBACK=1` and keep the listener bound to loopback. Never set this flag for a reverse-proxied or remotely reachable listener; use `XGROWTH_API_TOKEN` instead.
 
 ## Required environment variables
 
@@ -23,6 +24,8 @@ If you still run the legacy backend behind any reverse proxy, configure `XGROWTH
 |---|---:|---|
 | `XGROWTH_API_TOKEN` | Public deploy | Long random bearer value for protected engine routes |
 | `CORS_ORIGIN` | Public deploy | Exact HTTPS frontend origin, for example `https://owner.github.io` |
+| `XGROWTH_TLS_CERT` | Public deploy | PEM certificate chain file; required for direct non-loopback HTTPS |
+| `XGROWTH_TLS_KEY` | Public deploy | PEM private-key file; required for direct non-loopback HTTPS |
 | `HOST` | Public deploy | `0.0.0.0` |
 | `PORT` | Public deploy | Container port, normally `8000` |
 | `XGROWTH_RUNS_FILE` | Optional | JSONL path for completed-run persistence |
@@ -34,7 +37,7 @@ If you still run the legacy backend behind any reverse proxy, configure `XGROWTH
 | `XGROWTH_DAILY_SPEND_USD` | Optional | Paid-provider daily spend ceiling |
 | `XGROWTH_MONTHLY_SPEND_USD` | Optional | Paid-provider monthly spend ceiling |
 
-The public Rust process refuses to start on a non-loopback host unless `XGROWTH_API_TOKEN` is set and refuses wildcard CORS.
+The public Rust process refuses plaintext public startup. It requires `XGROWTH_API_TOKEN`, exact non-wildcard `CORS_ORIGIN`, `XGROWTH_TLS_CERT`, and `XGROWTH_TLS_KEY`; certificate/key parsing and certificate/private-key pairing are validated before the listener starts.
 
 ### Supabase
 

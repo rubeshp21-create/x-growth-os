@@ -10,6 +10,8 @@ Responsibilities:
 Run:
     cd backend && pip install -r requirements.txt && uvicorn main:app --reload --port 8000
 Secrets: copy .env.example -> .env and fill locally. .env is gitignored.
+Local tokenless use requires XGROWTH_ALLOW_TOKENLESS_LOOPBACK=1; proxy or
+remote deployments must set XGROWTH_API_TOKEN.
 """
 from __future__ import annotations
 
@@ -134,7 +136,7 @@ def require_token(request: Request, x_growth_os_token: str | None = Header(defau
             raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
         return
     headers = getattr(request, "headers", {})
-    if any(
+    malformed_proxy_headers = any(
         name.lower() == "forwarded"
         or name.lower().startswith("x-forwarded-")
         or name.lower() in {
@@ -145,11 +147,23 @@ def require_token(request: Request, x_growth_os_token: str | None = Header(defau
             "x-envoy-external-address",
         }
         for name in headers
-    ):
+    )
+    if malformed_proxy_headers:
         raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN when using a proxy.")
+    configured_bind_host = os.environ.get("XGROWTH_BIND_HOST", os.environ.get("HOST", "")).strip()
+    if configured_bind_host and not is_loopback_host(configured_bind_host):
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
     host = request.client.host if request.client else ""
     if not is_loopback_host(host):
         raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
+    explicit_loopback = os.environ.get("XGROWTH_ALLOW_TOKENLESS_LOOPBACK", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not explicit_loopback:
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN or explicitly enable tokenless loopback mode.")
 
 # ---------------- models ----------------
 
