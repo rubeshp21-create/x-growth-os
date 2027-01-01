@@ -22,6 +22,9 @@ The loopback server defaults to allowing browser requests only from
 `CORS_ORIGIN`, including preflight and simple requests. When binding outside
 loopback, set `CORS_ORIGIN` explicitly to the exact frontend origin; wildcard
 CORS and a missing origin are rejected at startup.
+The listener also caps traffic at 600 requests per rolling minute per process.
+Use host-level firewalling and a reverse proxy for public exposure; this limit
+is an application abuse guard, not a DDoS defense.
 
 Generate a token (PowerShell):
 `[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))`

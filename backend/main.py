@@ -13,6 +13,8 @@ Secrets: copy .env.example -> .env and fill locally. .env is gitignored.
 """
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import os
 import sqlite3
@@ -86,6 +88,17 @@ def delete_row(table: str, _id: str) -> bool:
         n = c.execute(f"DELETE FROM {table} WHERE id = ?", (_id,)).rowcount
     return n > 0
 
+def is_loopback_host(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or (
+        isinstance(address, ipaddress.IPv6Address)
+        and address.ipv4_mapped is not None
+        and address.ipv4_mapped.is_loopback
+    )
+
 # ---------------- security: optional token + simple rate limit ----------------
 
 _rate: dict[str, list[float]] = {}
@@ -110,14 +123,19 @@ class JSONResponseLike:
     async def __call__(self, scope, receive, send):  # pragma: no cover
         await self._r(scope, receive, send)
 
-def require_token(x_growth_os_token: str | None = Header(default=None)) -> None:
+def require_token(request: Request, x_growth_os_token: str | None = Header(default=None)) -> None:
     """If XGROWTH_API_TOKEN is set, every non-health request must present it.
 
-    Local personal mode (no token configured) works without friction;
-    any remotely exposed deployment MUST set the token and use HTTPS.
+    Tokenless mode is restricted to loopback clients; remote access requires
+    a configured token and HTTPS.
     """
-    if API_TOKEN and x_growth_os_token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+    if API_TOKEN:
+        if not x_growth_os_token or not hmac.compare_digest(x_growth_os_token, API_TOKEN):
+            raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+        return
+    host = request.client.host if request.client else ""
+    if not is_loopback_host(host):
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
 
 # ---------------- models ----------------
 

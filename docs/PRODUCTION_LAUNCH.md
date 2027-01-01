@@ -106,4 +106,5 @@ The existing `pages.yml` workflow builds and deploys `dist` to GitHub Pages afte
 - GitHub Pages cannot host the Rust engine or secure backend environment variables.
 - Demo/TS fallback remains available, but live X and AI features require backend credentials and an eligible provider plan.
 - The Rust engine's in-memory state is not durable unless `XGROWTH_RUNS_FILE` uses persistent storage.
-- The Rust engine is intentionally framework-light and should be placed behind a reputable HTTPS reverse proxy/load balancer with provider-level rate limiting for public traffic.
+- The Rust engine is intentionally framework-light; its process-level request cap is an abuse guard, not DDoS protection. Use a reputable HTTPS reverse proxy/load balancer with provider-level rate limiting for public traffic.
+- The local password gate and browser-persisted app state are not server-side authorization. Supabase session tokens are also persisted in browser storage by the current SPA design, so a successful XSS could expose them; use Supabase Auth/RLS and keep script injection risks low. HttpOnly session cookies would require a backend auth architecture.

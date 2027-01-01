@@ -73,6 +73,15 @@ test("workflow tokens are least-privilege and Pages deploy permissions are job-s
   }
 });
 
+test("Rust and legacy backends have bounded or loopback-only request access", () => {
+  const engine = readFileSync("engine/src/server.rs", "utf8");
+  assert.ok(engine.includes("const MAX_REQUESTS_PER_MINUTE: usize = 600"));
+  assert.ok(engine.includes("if !state.allow_request()"));
+  const backend = readFileSync("backend/main.py", "utf8");
+  assert.ok(backend.includes("hmac.compare_digest(x_growth_os_token, API_TOKEN)"));
+  assert.ok(backend.includes("if not is_loopback_host(host):"));
+});
+
 test("PostgREST owner filter values are URL-encoded", () => {
   const sync = readFileSync("src/lib/sync.ts", "utf8");
   assert.ok(sync.includes("owner_id=eq.${encodeURIComponent(ownerId)}"), "owner_id filter must be encoded");

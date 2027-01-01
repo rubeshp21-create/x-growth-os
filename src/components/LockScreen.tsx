@@ -115,9 +115,14 @@ export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
         </form>
 
         {setupMode && (
-          <button onClick={skip} className="w-full text-center text-xs text-slate-500 hover:text-slate-300 mt-4 underline-offset-4 hover:underline">
-            Skip for now
-          </button>
+          <>
+            <button onClick={skip} className="w-full text-center text-xs text-slate-500 hover:text-slate-300 mt-4 underline-offset-4 hover:underline">
+              Skip for now
+            </button>
+            <p className="text-center text-[11px] text-amber-200/80 mt-3 leading-relaxed">
+              Local mode is a convenience gate, not account security. Use Supabase Auth before storing sensitive data.
+            </p>
+          </>
         )}
         {setupMode && storageBlocked && (
           <p className="text-center text-[11px] text-amber-200/80 mt-3 leading-relaxed">This preview can't save between reloads — in the deployed/installed app your account stays saved and you'll go straight to login.</p>

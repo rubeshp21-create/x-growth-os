@@ -24,14 +24,16 @@
 //!
 //! Auth: if `XGROWTH_API_TOKEN` is set, every route except `/health` requires
 //! header `X-Growth-OS-Token: <value>`. Local personal mode needs no token;
-//! anything remotely exposed must set one and use HTTPS in front.
+//! non-loopback binds require one. The listener also caps the process at 600
+//! requests per rolling minute; this is an abuse guard, not a DDoS firewall.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -60,6 +62,7 @@ pub struct EngineState {
     ledger: UsageLedger,
     token: Option<String>,
     cors_origin: String,
+    request_rate_limiter: Mutex<RequestRateLimiter>,
 }
 
 impl EngineState {
@@ -76,7 +79,12 @@ impl EngineState {
             ledger: UsageLedger::from_env(),
             token,
             cors_origin,
+            request_rate_limiter: Mutex::new(RequestRateLimiter::default()),
         }
+    }
+
+    fn allow_request(&self) -> bool {
+        lock_recover(&self.request_rate_limiter).allow_at(Instant::now())
     }
 }
 
@@ -88,7 +96,17 @@ pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) 
     );
     for stream in listener.incoming() {
         match stream {
-            Ok(s) => {
+            Ok(mut s) => {
+                if !state.allow_request() {
+                    let _ = json_response(
+                        &mut s,
+                        &state,
+                        429,
+                        "Too Many Requests",
+                        &json!({ "detail": "Request rate limit exceeded. Retry shortly." }),
+                    );
+                    continue;
+                }
                 let st = Arc::clone(&state);
                 thread::spawn(move || {
                     let _ = handle_connection(s, &st);
@@ -129,6 +147,25 @@ impl Request {
 /// the connection before any body bytes are read, so a hostile or buggy
 /// client cannot exhaust memory with a huge Content-Length.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REQUESTS_PER_MINUTE: usize = 600;
+const REQUEST_RATE_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Default)]
+struct RequestRateLimiter {
+    requests: VecDeque<Instant>,
+}
+
+impl RequestRateLimiter {
+    fn allow_at(&mut self, now: Instant) -> bool {
+        self.requests
+            .retain(|recorded| now.duration_since(*recorded) < REQUEST_RATE_WINDOW);
+        if self.requests.len() >= MAX_REQUESTS_PER_MINUTE {
+            return false;
+        }
+        self.requests.push_back(now);
+        true
+    }
+}
 
 fn read_request(stream: &mut TcpStream) -> Option<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
@@ -891,5 +928,16 @@ mod request_tests {
         assert!(origin_allowed(&request(None), &state));
         assert!(origin_allowed(&request(Some("http://localhost:5173")), &state));
         assert!(!origin_allowed(&request(Some("https://attacker.example")), &state));
+    }
+
+    #[test]
+    fn request_rate_limiter_blocks_over_limit_and_expires_old_requests() {
+        let start = Instant::now();
+        let mut limiter = RequestRateLimiter::default();
+        for i in 0..MAX_REQUESTS_PER_MINUTE {
+            assert!(limiter.allow_at(start + Duration::from_millis(i as u64)));
+        }
+        assert!(!limiter.allow_at(start + Duration::from_secs(1)));
+        assert!(limiter.allow_at(start + REQUEST_RATE_WINDOW));
     }
 }
