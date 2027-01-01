@@ -73,7 +73,7 @@ test("12B: sidebar chrome is quieter — sentence-case brand/CTA, subtler group 
 
 test("13A: fresh installs get a visible create-account screen; title never wraps", () => {
   const lock = read("src/components/LockScreen.tsx");
-  assert.ok(lock.includes("Create your account"), "setup heading when nothing configured");
+  assert.ok(lock.includes("Set a device password"), "setup heading when nothing configured");
   assert.ok(lock.includes("Confirm password"), "confirmation field in setup mode");
   assert.ok(lock.includes("Skip for now"), "quiet skip escape");
   assert.ok(lock.includes("setLocalCredentials"), "setup stores salted-hash local credentials");

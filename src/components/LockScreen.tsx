@@ -58,10 +58,10 @@ export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease: "easeOut" }} className="panel panel-primary w-full max-w-sm p-8 relative my-auto">
         <div className="flex flex-col items-center text-center">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 via-fuchsia-500 to-pink-500 flex items-center justify-center font-display font-black text-white text-xl shadow-glow">X</div>
-          <h1 className="font-display text-2xl mt-4 text-white">{setupMode ? "Create your account" : "Welcome back"}</h1>
+          <h1 className="font-display text-2xl mt-4 text-white">{setupMode ? "Set a device password" : "Welcome back"}</h1>
           <p className="text-sm text-slate-400 mt-1.5">
             {setupMode
-              ? "Set a username and password for this device. You'll sign in with it every time you open the app."
+              ? "This convenience lock is not account security. Configure Supabase Auth to protect shared account data."
               : viaSupabase ? "Sign in securely with your owner account." : "Sign in to continue on this device."}
           </p>
         </div>
@@ -110,7 +110,7 @@ export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
             </div>
           )}
           <button type="submit" disabled={busy} className="btn-primary w-full px-5 py-3.5 text-sm">
-            {busy ? (setupMode ? "Creating…" : "Signing in…") : setupMode ? "Create account" : "Sign in"}
+            {busy ? (setupMode ? "Saving…" : "Signing in…") : setupMode ? "Set device password" : "Sign in"}
           </button>
         </form>
 
@@ -130,7 +130,7 @@ export default function LockScreen({ onSkip }: { onSkip?: () => void }) {
 
         <div className="flex items-center justify-center gap-2 mt-6 text-[11px] text-slate-500">
           <ShieldCheck size={13} className="text-emerald-300 shrink-0" />
-          <span>{setupMode ? "Stored only as a salted hash on this device — never sent anywhere." : "Private by design — nothing publishes without your approval."}</span>
+          <span>{viaSupabase ? "Supabase Auth controls shared data — nothing publishes without your approval." : "Local device lock only; app data remains accessible in this browser."}</span>
         </div>
       </motion.div>
     </div>
