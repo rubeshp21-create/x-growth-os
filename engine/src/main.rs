@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   x-growth-os-engine run [--input pipeline-input.json] [--output result.json] [--fast] [--drafts N]
-//!   x-growth-os-engine serve [--host 0.0.0.0] [--port 8000]
+//!   x-growth-os-engine serve [--host 127.0.0.1] [--port 8000]
 //!   x-growth-os-engine --version
 //!
 //! `run` executes the 10-stage Overview automation workflow exactly as the
@@ -12,6 +12,11 @@
 
 use std::process::ExitCode;
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use x_growth_os_engine::agents::{agent_registry, run_agents, AgentEvent, AgentRunInput};
+use x_growth_os_engine::usage::UsageLedger;
 use x_growth_os_engine::pipeline::{run_pipeline, CancelToken, PipelineEvent};
 use x_growth_os_engine::server;
 use x_growth_os_engine::types::PipelineInput;
@@ -21,6 +26,7 @@ X GROWTH OS — Rust automation engine
 
 USAGE:
   x-growth-os-engine run [--input FILE] [--output FILE] [--fast] [--drafts N]
+  x-growth-os-engine agents [--list] [--input FILE] [--output FILE] [--fast] [--department N | --agent N]
   x-growth-os-engine serve [--host ADDR] [--port N]
   x-growth-os-engine --version | --help
 
@@ -33,14 +39,35 @@ RUN OPTIONS:
   --drafts N      Drafts to generate (default 8).
 
 SERVE OPTIONS:
-  --host ADDR     Bind address (default 0.0.0.0)
+  --host ADDR     Bind address (default 127.0.0.1 — loopback only;
+                         0.0.0.0 exposes the engine to your network: set XGROWTH_API_TOKEN first)
   --port N        Bind port (default 8000, env PORT)
   Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
 
+SCHEDULE OPTIONS:
+  schedule --daily HH:MM | --weekly DAY HH:MM | --remove | --status
+                         Register a one-shot scheduled research run with the
+                         OS scheduler (Windows Task Scheduler; elsewhere a
+                         crontab line is printed). Scheduled runs only write
+                         a JSON snapshot — they never publish anything.
+                         [--output FILE] snapshot path
+                         (default %USERPROFILE%/.xgrowth-os/latest-research.json).
+
+AGENTS OPTIONS:
+  --list          Print the 40-agent registry JSON and exit.
+  --department N  Run only department N (1=Research&Writing, 2=Replies&Engagement,
+                  3=Analytics&Strategy, 4=Money&Bot Team).
+  --agent N       Run only agent N (1-40).
+  Agents never send anything externally; the external_action agents only
+  queue pending approvals for the owner.
+
 EXAMPLES:
   cargo run --release -- run --fast --output data/latest-research.json
+  cargo run --release -- agents --list
+  cargo run --release -- agents --fast
   cargo run --release -- serve --port 8000
+  cargo run --release -- schedule --daily 09:00
 ";
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -71,8 +98,10 @@ fn main() -> ExitCode {
 
     match args[0].as_str() {
         "run" => cmd_run(&args[1..]),
+        "agents" => cmd_agents(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
-        other => usage(&format!("unknown command '{other}' (expected 'run' or 'serve')")),
+        "schedule" => cmd_schedule(&args[1..]),
+        other => usage(&format!("unknown command '{other}' (expected 'run', 'agents' or 'serve')")),
     }
 }
 
@@ -149,16 +178,146 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_agents(args: &[String]) -> ExitCode {
+    if has_flag(args, "--list") {
+        let reg = agent_registry();
+        match serde_json::to_string_pretty(&reg) {
+            Ok(j) => { println!("{j}"); return ExitCode::SUCCESS; }
+            Err(e) => usage(&format!("failed to serialize registry: {e}")),
+        }
+    }
+    let mut input: AgentRunInput = match flag_value(args, "--input") {
+        Some(path) => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => usage(&format!("cannot read --input {path}: {e}")),
+            };
+            match serde_json::from_str::<AgentRunInput>(&text) {
+                Ok(v) => v,
+                Err(e) => usage(&format!("invalid AgentRunInput JSON in {path}: {e}")),
+            }
+        }
+        None => AgentRunInput::default(),
+    };
+    if let Some(n) = flag_value(args, "--department") {
+        match n.parse::<u8>() {
+            Ok(v) if (1..=4).contains(&v) => { input.mode = Some("department".into()); input.department = Some(v); }
+            _ => usage(&format!("--department expects 1-4, got '{n}'")),
+        }
+    }
+    if let Some(n) = flag_value(args, "--agent") {
+        match n.parse::<u8>() {
+            Ok(v) if (1..=40).contains(&v) => { input.mode = Some("agent".into()); input.agent_id = Some(v); }
+            _ => usage(&format!("--agent expects 1-40, got '{n}'")),
+        }
+    }
+    if has_flag(args, "--fast") {
+        input.stage_delay_ms = Some(0);
+    }
+    if input.stage_delay_ms.is_none() {
+        input.stage_delay_ms = Some(120);
+    }
+    let ledger = UsageLedger::from_env();
+    let job = run_agents(&input, &CancelToken::new(), &Arc::new(AtomicBool::new(false)), &ledger, &mut |event| match event {
+        AgentEvent::Started(a) => eprintln!("[{}] {} ... RUNNING", a.code, a.name),
+        AgentEvent::Finished(r) => eprintln!("[{}] {} -> {} | {}", r.code, r.name, r.status, r.detail),
+        AgentEvent::Completed(_) => {}
+    });
+    {
+        let u = ledger.summary();
+        eprintln!("Usage: today ${:.4} · month ${:.4} · entries {} (daily cap ${} · monthly cap ${})", u.today_usd, u.month_usd, u.entries, u.daily_cap_usd, u.monthly_cap_usd);
+    }
+    match flag_value(args, "--output") {
+        Some(path) => {
+            let json = match serde_json::to_string_pretty(&job) {
+                Ok(j) => j,
+                Err(e) => usage(&format!("failed to serialize job: {e}")),
+            };
+            match std::fs::write(&path, json) {
+                Ok(()) => { eprintln!("Agent job {} written to {path} (status {})", job.id, job.status); }
+                Err(e) => usage(&format!("cannot write --output {path}: {e}")),
+            }
+        }
+        None => {
+            match serde_json::to_string_pretty(&job) {
+                Ok(j) => println!("{j}"),
+                Err(e) => usage(&format!("failed to serialize job: {e}")),
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_schedule(args: &[String]) -> ExitCode {
+    use x_growth_os_engine::schedule::{parse_time, parse_weekday, schedule_status, ScheduleSpec};
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("x-growth-os-engine"));
+    let output = flag_value(args, "--output")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(x_growth_os_engine::schedule::default_output_path);
+
+    if args.iter().any(|a| a == "--remove") {
+        return match x_growth_os_engine::schedule::remove() {
+            Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    if let Some(day_raw) = flag_value(args, "--weekly") {
+        // --weekly DAY HH:MM (time is the token after DAY)
+        let idx = args.iter().position(|a| a == "--weekly").unwrap_or(0);
+        let time_raw = args.get(idx + 2).cloned().unwrap_or_default();
+        let spec = (|| {
+            let weekday = parse_weekday(&day_raw)?;
+            let (hour, minute) = parse_time(&time_raw)?;
+            Ok::<ScheduleSpec, String>(ScheduleSpec::Weekly { weekday, hour, minute })
+        })();
+        return match spec {
+            Ok(spec) => match x_growth_os_engine::schedule::register(&spec, &exe, &output) {
+                Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            },
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    if let Some(time_raw) = flag_value(args, "--daily") {
+        let spec = parse_time(&time_raw).map(|(hour, minute)| ScheduleSpec::Daily { hour, minute });
+        return match spec {
+            Ok(spec) => match x_growth_os_engine::schedule::register(&spec, &exe, &output) {
+                Ok(msg) => { println!("{msg}"); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            },
+            Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    // Default: status report.
+    let st = schedule_status();
+    println!("Scheduled research runs (task '{}'):", st.task_name);
+    println!("  Platform supported: {}", if st.supported { "yes (Windows Task Scheduler)" } else { "no — use crontab (see `schedule --daily HH:MM`)" });
+    println!("  Registered:         {}", if st.registered { "yes" } else { "no" });
+    if let Some(next) = &st.next_run { println!("  Next run:           {next}"); }
+    println!("  Snapshot output:    {}", output.display());
+    println!("  {}", st.detail);
+    ExitCode::SUCCESS
+}
+
 fn cmd_serve(args: &[String]) -> ExitCode {
     let host = flag_value(args, "--host")
         .or_else(|| std::env::var("HOST").ok())
-        .unwrap_or_else(|| "0.0.0.0".into());
+        .unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = flag_value(args, "--port")
         .or_else(|| std::env::var("PORT").ok())
         .and_then(|p| p.parse().ok())
         .unwrap_or(8000);
     let token = std::env::var("XGROWTH_API_TOKEN").ok().filter(|t| !t.is_empty());
     let cors = std::env::var("CORS_ORIGIN").unwrap_or_else(|_| "*".into());
+    let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if !loopback && token.is_none() {
+        eprintln!("refusing to bind {host}:{port} without XGROWTH_API_TOKEN");
+        return ExitCode::from(1);
+    }
+    if !loopback && cors.trim() == "*" {
+        eprintln!("refusing to bind {host}:{port} with wildcard CORS; set CORS_ORIGIN to the HTTPS frontend origin");
+        return ExitCode::from(1);
+    }
     match server::serve(&host, port, token, cors) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

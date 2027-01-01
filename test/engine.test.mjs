@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+import { esbuildBin } from "./esbuild.mjs";
 // Engine tests: transpile the real TS engine with esbuild (a Vite dependency),
 // then exercise scoring, length enforcement, and draft transforms.
 import { test } from "node:test";
@@ -8,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const out = join(mkdtempSync(join(tmpdir(), "xgos-")), "engine.mjs");
-execFileSync("npx", ["esbuild", "src/lib/engine.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
-const eng = await import(out);
+execFileSync(esbuildBin, ["src/lib/engine.ts", "--bundle", "--format=esm", `--outfile=${out}`], { stdio: "pipe" });
+const eng = await import(pathToFileURL(out).href);
 
 const weights = { trendRelevance: 20, audienceRelevance: 20, originality: 15, timeliness: 15, discussionPotential: 10, brandAlignment: 12, evidenceQuality: 8 };
 const trend = {

@@ -1,0 +1,223 @@
+// Supabase REST client (no SDK dependency — plain fetch against the
+// PostgREST/Auth APIs). This keeps the bundle small for modest hardware
+// and works identically in the browser, the PWA, and the Capacitor APK.
+//
+// Security model: the anon key is publishable by design; every table has
+// Row Level Security restricting rows to the authenticated owner
+// (auth.uid() = owner_id). The service-role key is NEVER used here.
+import type { AppSettings, AuthSession } from "../types";
+
+export interface SupabaseConfig {
+  url: string;
+  anonKey: string;
+}
+
+export function supabaseConfig(settings: Pick<AppSettings, "supabaseUrl" | "supabaseAnonKey">): SupabaseConfig | null {
+  const url = (settings.supabaseUrl || "").trim().replace(/\/+$/, "");
+  const anonKey = (settings.supabaseAnonKey || "").trim();
+  if (!url || !anonKey) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  } catch {
+    return null;
+  }
+  return { url, anonKey };
+}
+
+interface TokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number; // seconds
+  token_type?: string;
+  user?: { id: string; email?: string };
+}
+
+function toSession(cfg: SupabaseConfig, mode: AuthSession["mode"], username: string, t: TokenResponse): AuthSession {
+  void cfg;
+  return {
+    mode,
+    username,
+    email: t.user?.email,
+    userId: t.user?.id,
+    accessToken: t.access_token,
+    refreshToken: t.refresh_token,
+    expiresAt: Date.now() + (t.expires_in ? t.expires_in * 1000 : 3600_000) - 30_000,
+  };
+}
+
+async function authRequest(cfg: SupabaseConfig, path: string, body: unknown): Promise<TokenResponse> {
+  const res = await fetch(`${cfg.url}/auth/v1/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: cfg.anonKey },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const msg = typeof data?.msg === "string" ? data.msg : typeof data?.message === "string" ? data.message : typeof data?.error_description === "string" ? data.error_description : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as unknown as TokenResponse;
+}
+
+/** Username sign-in. Supabase Auth is email/password, so the app maps the
+ *  owner's username to the configured owner email (Settings → ownerEmail).
+ *  Typing a full email address in the username field also works. */
+export async function signInWithPassword(
+  cfg: SupabaseConfig,
+  settings: Pick<AppSettings, "ownerUsername" | "ownerEmail">,
+  username: string,
+  password: string
+): Promise<AuthSession> {
+  const u = username.trim();
+  let email = u;
+  if (!u.includes("@")) {
+    const configuredUser = (settings.ownerUsername || "").trim();
+    const configuredEmail = (settings.ownerEmail || "").trim();
+    if (configuredUser && u.toLowerCase() !== configuredUser.toLowerCase()) {
+      throw new Error("Unknown username. This instance has a single owner account — use the configured owner username (Settings) or the owner's email.");
+    }
+    if (!configuredEmail) {
+      throw new Error("Owner email is not configured. In Settings, set the owner's Supabase email so the username can sign in.");
+    }
+    email = configuredEmail;
+  }
+  const t = await authRequest(cfg, "token?grant_type=password", { email, password });
+  return toSession(cfg, "supabase", u.includes("@") ? (settings.ownerUsername || u) : u, t);
+}
+
+export async function refreshSession(cfg: SupabaseConfig, session: AuthSession): Promise<AuthSession> {
+  if (!session.refreshToken) throw new Error("No refresh token available — please sign in again.");
+  const t = await authRequest(cfg, "token?grant_type=refresh_token", { refresh_token: session.refreshToken });
+  return toSession(cfg, "supabase", session.username, t);
+}
+
+export async function signOutRemote(cfg: SupabaseConfig, accessToken?: string): Promise<void> {
+  if (!accessToken) return;
+  await fetch(`${cfg.url}/auth/v1/logout`, {
+    method: "POST",
+    headers: { apikey: cfg.anonKey, Authorization: `Bearer ${accessToken}` },
+  }).catch(() => undefined);
+}
+
+/** Lightweight reachability + key check: GET the OpenAPI root of PostgREST. */
+export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<boolean> {
+  const res = await fetch(`${cfg.url}/rest/v1/`, { headers: { apikey: cfg.anonKey } });
+  return res.ok;
+}
+
+function restHeaders(cfg: SupabaseConfig, accessToken?: string, extra?: Record<string, string>): Record<string, string> {
+  return {
+    apikey: cfg.anonKey,
+    Authorization: `Bearer ${accessToken || cfg.anonKey}`,
+    "Content-Type": "application/json",
+    ...extra,
+  };
+}
+
+export async function restUpsert(
+  cfg: SupabaseConfig,
+  accessToken: string,
+  table: string,
+  rows: Record<string, unknown>[],
+  onConflict: string
+): Promise<void> {
+  if (!rows.length) return;
+  const res = await fetch(`${cfg.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
+    method: "POST",
+    headers: restHeaders(cfg, accessToken, { Prefer: "resolution=merge-duplicates,return=minimal" }),
+    body: JSON.stringify(rows),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Sync push failed (HTTP ${res.status})${text ? `: ${text.slice(0, 200)}` : ""}`);
+  }
+}
+
+export async function restSelect<T>(
+  cfg: SupabaseConfig,
+  accessToken: string,
+  table: string,
+  query: string
+): Promise<T[]> {
+  const res = await fetch(`${cfg.url}/rest/v1/${table}?${query}`, {
+    headers: restHeaders(cfg, accessToken),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Sync pull failed (HTTP ${res.status})${text ? `: ${text.slice(0, 200)}` : ""}`);
+  }
+  return (await res.json()) as T[];
+}
+
+// ---- Local (offline) gate password hashing ----
+// Salted SHA-256 via WebCrypto when available; a documented fallback hash
+// for non-secure contexts. This is ONLY a casual-access lock for the
+// unconfigured demo mode — real authentication is Supabase Auth above.
+
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function randomSalt(): string {
+  const arr = new Uint8Array(16);
+  (globalThis.crypto || ({} as Crypto)).getRandomValues?.(arr);
+  if (!arr.some((b) => b !== 0)) {
+    for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  return bytesToHex(arr);
+}
+
+function fallbackHash(text: string): string {
+  // cyrb53-style mixing — adequate for the local demo gate only.
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return ((h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0")).repeat(4);
+}
+
+export async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  const material = `${salt}:${password}`;
+  try {
+    if (globalThis.crypto?.subtle) {
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+      return bytesToHex(new Uint8Array(digest));
+    }
+  } catch {
+    /* fall through to fallback */
+  }
+  return fallbackHash(material);
+}
+
+/** True when any real login is configured (Supabase or local gate). When
+ *  false the app keeps its original open demo behaviour — explicitly
+ *  labeled, never presented as secured. */
+export function authConfigured(settings: AppSettings): boolean {
+  return !!supabaseConfig(settings) || !!(settings.localPasswordHash && settings.localUsername);
+}
+
+export function sessionValid(session: AuthSession | null, nowMs = Date.now()): boolean {
+  return !!session && session.expiresAt > nowMs;
+}
+
+/** Latest applied DB migration from public.schema_versions (Phase 6:
+ *  shown in Settings so the owner can confirm pre/post-migration state). */
+export async function fetchSchemaVersion(
+  cfg: SupabaseConfig,
+  accessToken: string
+): Promise<{ version: number; name: string } | null> {
+  try {
+    const rows = await restSelect<{ version: number; name: string }>(
+      cfg, accessToken, "schema_versions", "select=version,name&order=version.desc&limit=1"
+    );
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}

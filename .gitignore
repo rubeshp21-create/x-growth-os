@@ -12,5 +12,14 @@ ios/
 *.jks
 keystore.properties
 engine/target/
-data/
+/data/
 *.tsbuildinfo
+
+# Phase 1 (40-agent upgrade): credentials & backups must never be committed
+.env.*
+!.env.example
+*.bundle
+*.backup.json
+*backup*.json
+backups/
+supabase/.env.local

@@ -14,6 +14,13 @@
 //!   POST /engine/score      -> { trend, weights?, brandKeywords? } -> ScoreBreakdown
 //!   POST /engine/generate   -> { trends?, voice?, weights?, count?, runId? } -> { drafts }
 //!   POST /engine/transform  -> { op, text, tone? } -> { text } | { count }
+//!   GET  /agents            -> the 40-agent registry
+//!   POST /agents/run        -> SSE stream of AgentEvents (full/department/single)
+//!   POST /agents/cancel|pause|resume -> cooperative job controls
+//!   GET  /agents/jobs       -> completed agent jobs (in-memory)
+//!   GET  /approvals         -> owner approval queue (newest first)
+//!   POST /approvals/decide  -> { id, decision: approve|reject } (owner action;
+//!                              approving never sends anything automatically)
 //!
 //! Auth: if `XGROWTH_API_TOKEN` is set, every route except `/health` requires
 //! header `X-Growth-OS-Token: <value>`. Local personal mode needs no token;
@@ -21,19 +28,21 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
+use crate::usage::{UsageLedger, UsageSummary};
 use crate::content::{change_tone, char_count, enforce_length, expand_draft, generate_drafts, improve_hook, shorten_draft, to_thread};
 use crate::demo::{demo_competitors, demo_trends};
 use crate::pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
 use crate::scoring::score_trend;
 use crate::types::{Draft, PipelineInput, ResearchRun, Weights};
-use crate::util::now_iso;
+use crate::util::{lock_recover, now_iso};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -43,6 +52,12 @@ pub struct EngineState {
     cancel: CancelToken,
     runs: Mutex<Vec<ResearchRun>>,
     drafts: Mutex<Vec<Draft>>,
+    // Phase 2: agent jobs + approval queue + cooperative pause/cancel.
+    agent_cancel: CancelToken,
+    agent_paused: Arc<AtomicBool>,
+    jobs: Mutex<Vec<AgentJob>>,
+    approvals: Mutex<Vec<Approval>>,
+    ledger: UsageLedger,
     token: Option<String>,
     cors_origin: String,
 }
@@ -54,6 +69,11 @@ impl EngineState {
             cancel: CancelToken::new(),
             runs: Mutex::new(Vec::new()),
             drafts: Mutex::new(Vec::new()),
+            agent_cancel: CancelToken::new(),
+            agent_paused: Arc::new(AtomicBool::new(false)),
+            jobs: Mutex::new(Vec::new()),
+            approvals: Mutex::new(Vec::new()),
+            ledger: UsageLedger::from_env(),
             token,
             cors_origin,
         }
@@ -83,6 +103,7 @@ pub fn serve(host: &str, port: u16, token: Option<String>, cors_origin: String) 
 struct Request {
     method: String,
     path: String,
+    query: Option<String>,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
@@ -102,6 +123,12 @@ impl Request {
         }
     }
 }
+
+/// Hard cap on request body size (16 MiB — generous for backup imports
+/// with large histories). Bodies declared larger are refused by dropping
+/// the connection before any body bytes are read, so a hostile or buggy
+/// client cannot exhaust memory with a huge Content-Length.
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 fn read_request(stream: &mut TcpStream) -> Option<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
@@ -128,7 +155,10 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut parts = first.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_path = parts.next().unwrap_or("/");
-    let path = raw_path.split('?').next().unwrap_or("/").to_string();
+    let (path, query) = match raw_path.split_once('?') {
+        Some((p, q)) => (p.to_string(), Some(q.to_string())),
+        None => (raw_path.to_string(), None),
+    };
 
     let mut headers = Vec::new();
     let mut content_length: usize = 0;
@@ -140,6 +170,9 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
             }
             headers.push((k.trim().to_string(), v));
         }
+    }
+    if content_length > MAX_BODY_BYTES {
+        return None; // declared body over the cap — refuse before reading it
     }
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
@@ -153,6 +186,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     Some(Request {
         method,
         path,
+        query,
         headers,
         body,
     })
@@ -196,7 +230,18 @@ fn json_response(stream: &mut TcpStream, state: &EngineState, code: u16, reason:
 fn authorized(req: &Request, state: &EngineState) -> bool {
     match &state.token {
         None => true,
-        Some(t) => req.header("x-growth-os-token") == Some(t.as_str()),
+        Some(t) => {
+            let given = req.header("x-growth-os-token").unwrap_or("");
+            // Constant-time comparison (lengths may leak; contents must not).
+            let (a, b) = (given.as_bytes(), t.as_bytes());
+            let mut diff = (a.len() ^ b.len()) as u8;
+            for i in 0..a.len().max(b.len()) {
+                let x = a.get(i).copied().unwrap_or(0);
+                let y = b.get(i).copied().unwrap_or(0);
+                diff |= x ^ y;
+            }
+            diff == 0
+        }
     }
 }
 
@@ -229,7 +274,9 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "engine": "rust",
             "version": VERSION,
             "data_source": "demo",
-            "x_api_configured": false,
+            "x_api_configured": crate::xapi::is_configured(),
+            "ai_configured": crate::ai::is_configured(),
+            "agents": 40,
             "time": now_iso(),
         })),
         ("GET", "/") => json_response(&mut stream, state, 200, "OK", &json!({
@@ -238,13 +285,39 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "version": VERSION,
             "routes": ["/health", "/trends", "/competitors", "/runs", "/drafts",
                         "POST /runs/initiate (SSE)", "POST /runs/cancel",
-                        "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform"],
+                        "POST /engine/run", "POST /engine/score", "POST /engine/generate", "POST /engine/transform",
+                        "GET /agents", "POST /agents/run (SSE)", "POST /agents/cancel|pause|resume",
+                        "GET /agents/jobs", "GET /approvals", "POST /approvals/decide",
+                        "GET /integrations", "GET /usage", "GET /news",
+                        "GET /backup", "POST /backup/import"],
         })),
-        ("GET", "/trends") => json_response(&mut stream, state, 200, "OK", &json!({
-            "source": "rust-demo-adapter",
-            "provenance": "DEMO DATA",
-            "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
-        })),
+        ("GET", "/trends") => {
+            if crate::xapi::is_configured() {
+                match crate::xapi::fetch_trends(&state.ledger, None) {
+                    Ok(items) => json_response(&mut stream, state, 200, "OK", &json!({
+                        "source": "x-api-live (official /2/trends/by/woeid)",
+                        "provenance": "ESTIMATED ANALYSIS",
+                        "live": true,
+                        "count": items.len(),
+                        "items": serde_json::to_value(&items).unwrap_or(Value::Null),
+                    })),
+                    Err(e) => json_response(&mut stream, state, 200, "OK", &json!({
+                        "source": "rust-demo-adapter (live fetch unavailable)",
+                        "provenance": "DEMO DATA",
+                        "live": false,
+                        "fallback_reason": e,
+                        "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
+                    })),
+                }
+            } else {
+                json_response(&mut stream, state, 200, "OK", &json!({
+                    "source": "rust-demo-adapter",
+                    "provenance": "DEMO DATA",
+                    "live": false,
+                    "items": serde_json::to_value(demo_trends()).unwrap_or(Value::Null),
+                }))
+            }
+        }
         ("GET", "/competitors") => json_response(&mut stream, state, 200, "OK", &json!({
             "source": "rust-demo-adapter",
             "provenance": "DEMO DATA",
@@ -254,12 +327,50 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
             "available": false,
             "reason": "X API not configured (DATA_SOURCE=demo). Metrics are never fabricated.",
         })),
+        ("GET", "/integrations") => {
+            let (daily, monthly) = state.ledger.caps();
+            let ai_cfg = crate::ai::config_from_env();
+            json_response(&mut stream, state, 200, "OK", &json!({
+                "xApi": {"configured": crate::xapi::is_configured(), "source": "official X API v2 (api.x.com)", "tokenEnv": "X_BEARER_TOKEN"},
+                "rss": {"configured": crate::rss::feeds_explicitly_configured(), "effectiveFeeds": crate::rss::effective_feeds().len(), "env": "XGROWTH_RSS_FEEDS"},
+                "ai": {"configured": ai_cfg.is_some(), "model": ai_cfg.as_ref().map(|c| c.model.clone()), "env": "AI_API_KEY"},
+                "caps": {"dailySpendUsd": daily, "monthlySpendUsd": monthly},
+                "note": "Configuration booleans only — no secret values are ever returned.",
+            }))
+        }
+        ("GET", "/schedule") => {
+            let st = crate::schedule::schedule_status();
+            json_response(&mut stream, state, 200, "OK", &json!({
+                "supported": st.supported,
+                "registered": st.registered,
+                "taskName": st.task_name,
+                "nextRunAt": st.next_run,
+                "detail": st.detail,
+                "note": "Scheduling is managed from the engine CLI on the host machine (engine schedule --daily HH:MM). Scheduled runs only write a JSON snapshot — publishing is always manual.",
+            }))
+        }
+        ("GET", "/usage") => {
+            let summary = state.ledger.summary();
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&summary).unwrap_or(Value::Null))
+        }
+        ("GET", "/news") => {
+            let limit: usize = req.query.as_deref()
+                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("limit=")))
+                .and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 50);
+            match crate::rss::fetch_news(&state.ledger, None, limit) {
+                Ok(items) => json_response(&mut stream, state, 200, "OK", &json!({
+                    "source": "rss-live", "provenance": "VERIFIED DATA", "count": items.len(),
+                    "items": serde_json::to_value(&items).unwrap_or(Value::Null),
+                })),
+                Err(e) => json_response(&mut stream, state, 502, "Bad Gateway", &json!({"error": e})),
+            }
+        }
         ("GET", "/runs") => {
-            let runs = state.runs.lock().unwrap();
+            let runs = lock_recover(&state.runs);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*runs).unwrap_or(Value::Null))
         }
         ("GET", "/drafts") => {
-            let drafts = state.drafts.lock().unwrap();
+            let drafts = lock_recover(&state.drafts);
             json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*drafts).unwrap_or(Value::Null))
         }
         ("POST", "/runs/cancel") => {
@@ -271,6 +382,41 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
         ("POST", "/engine/score") => handle_score(&mut stream, state, &req),
         ("POST", "/engine/generate") => handle_generate(&mut stream, state, &req),
         ("POST", "/engine/transform") => handle_transform(&mut stream, state, &req),
+        ("GET", "/agents") => json_response(&mut stream, state, 200, "OK", &json!({
+            "count": 40,
+            "agents": serde_json::to_value(agent_registry()).unwrap_or(Value::Null),
+        })),
+        ("POST", "/agents/run") => handle_sse_agents(&mut stream, state, &req),
+        ("POST", "/agents/cancel") => {
+            state.agent_cancel.cancel();
+            json_response(&mut stream, state, 200, "OK", &json!({"cancelled": true}))
+        }
+        ("POST", "/agents/pause") => {
+            state.agent_paused.store(true, Ordering::SeqCst);
+            json_response(&mut stream, state, 200, "OK", &json!({"paused": true}))
+        }
+        ("POST", "/agents/resume") => {
+            state.agent_paused.store(false, Ordering::SeqCst);
+            json_response(&mut stream, state, 200, "OK", &json!({"paused": false}))
+        }
+        ("GET", "/agents/jobs") => {
+            let jobs = lock_recover(&state.jobs);
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*jobs).unwrap_or(Value::Null))
+        }
+        ("GET", "/approvals") => {
+            let approvals = lock_recover(&state.approvals);
+            json_response(&mut stream, state, 200, "OK", &serde_json::to_value(&*approvals).unwrap_or(Value::Null))
+        }
+        ("POST", "/approvals/decide") => handle_decide(&mut stream, state, &req),
+        ("GET", "/backup") => {
+            let runs = lock_recover(&state.runs).clone();
+            let drafts = lock_recover(&state.drafts).clone();
+            let jobs = lock_recover(&state.jobs).clone();
+            let approvals = lock_recover(&state.approvals).clone();
+            let value = backup_value(&runs, &drafts, &jobs, &approvals, &state.ledger.summary());
+            json_response(&mut stream, state, 200, "OK", &value)
+        }
+        ("POST", "/backup/import") => handle_backup_import(&mut stream, state, &req),
         _ => json_response(&mut stream, state, 404, "Not Found", &json!({"detail": "Route not found."})),
     }
 }
@@ -361,6 +507,221 @@ fn handle_sse_run(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Reques
     stream.flush()
 }
 
+fn handle_sse_agents(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    // Shared duplicate-run guard with the 10-stage pipeline.
+    let _guard = match RunGuard::try_acquire(&state.running) {
+        Some(g) => g,
+        None => {
+            return json_response(stream, state, 409, "Conflict", &json!({
+                "detail": "A run is already in progress (duplicate-run protection)."
+            }))
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n{}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        cors_headers(state)
+    );
+    if stream.write_all(head.as_bytes()).is_err() {
+        return Ok(());
+    }
+    state.agent_cancel.reset();
+    state.agent_paused.store(false, Ordering::SeqCst);
+    let input: AgentRunInput = serde_json::from_value(req.body_json()).unwrap_or_default();
+    if let (Some(d), Some(m)) = (input.daily_spend_limit_usd, input.monthly_spend_limit_usd) {
+        state.ledger.tighten_caps(d, m);
+    } else if let Some(d) = input.daily_spend_limit_usd {
+        state.ledger.tighten_caps(d, 0.0);
+    } else if let Some(m) = input.monthly_spend_limit_usd {
+        state.ledger.tighten_caps(0.0, m);
+    }
+    let mut send_ok = true;
+    let job = run_agents(&input, &state.agent_cancel, &state.agent_paused, &state.ledger, &mut |event| {
+        if !send_ok {
+            state.agent_cancel.cancel();
+            return;
+        }
+        let payload: Value = match &event {
+            AgentEvent::Started(a) => json!({"type": "agent_started", "agent": a}),
+            AgentEvent::Finished(r) => json!({"type": "agent_finished", "result": &**r}),
+            AgentEvent::Completed(j) => json!({"type": "job_complete", "job": &**j}),
+        };
+        let line = format!("data: {}\n\n", payload);
+        send_ok = write_chunk(stream, line.as_bytes());
+    });
+    // Persist job + pending approvals + drafts in the in-memory store.
+    {
+        let new_approvals: Vec<Approval> = job.approvals.clone();
+        {
+            let mut store = lock_recover(&state.approvals);
+            let mut all = new_approvals;
+            all.extend(store.drain(..));
+            *store = all;
+        }
+        {
+            let mut jobs = lock_recover(&state.jobs);
+            jobs.insert(0, job.clone());
+            jobs.truncate(20);
+        }
+        {
+            let mut store = lock_recover(&state.drafts);
+            let mut all: Vec<Draft> = job.drafts.clone();
+            all.extend(store.drain(..));
+            *store = all;
+        }
+    }
+    let _ = write_chunk(stream, b"0\r\n\r\n");
+    stream.flush()
+}
+
+fn handle_decide(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    let body = req.body_json();
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if id.is_empty() || !matches!(decision.as_str(), "approve" | "reject") {
+        return json_response(stream, state, 400, "Bad Request", &json!({"detail": "Expected { id, decision: approve|reject }."}));
+    }
+    let mut approvals = lock_recover(&state.approvals);
+    match approvals.iter_mut().find(|a| a.id == id) {
+        Some(ap) => {
+            if ap.status != "pending" {
+                return json_response(stream, state, 409, "Conflict", &json!({"detail": "This approval was already decided.", "approval": ap}));
+            }
+            ap.status = if decision == "approve" { "approved".to_string() } else { "rejected".to_string() };
+            ap.decided_at = Some(now_iso());
+            let out = ap.clone();
+            drop(approvals);
+            json_response(stream, state, 200, "OK", &json!({"approval": out, "note": "Approval recorded. Nothing is sent automatically — the owner sends approved items manually."}))
+        }
+        None => json_response(stream, state, 404, "Not Found", &json!({"detail": "Approval not found."})),
+    }
+}
+
+/// Merge incoming records ahead of existing ones, de-duplicated by id
+/// (incoming copy wins for the same id). Used by backup import.
+pub fn merge_new_first<T: Clone>(existing: Vec<T>, incoming: Vec<T>, id_of: impl Fn(&T) -> String) -> Vec<T> {
+    let mut have = std::collections::HashSet::new();
+    let mut out: Vec<T> = Vec::new();
+    for item in incoming {
+        if have.insert(id_of(&item)) {
+            out.push(item);
+        }
+    }
+    for item in existing {
+        if !have.contains(&id_of(&item)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Engine snapshot for backup/restore (Phase 6). Contains operational data
+/// only — the engine holds no passwords or session tokens to leak, and the
+/// API/AI credentials live in env vars outside this snapshot.
+pub fn backup_value(
+    runs: &[ResearchRun],
+    drafts: &[Draft],
+    jobs: &[AgentJob],
+    approvals: &[Approval],
+    usage: &UsageSummary,
+) -> Value {
+    json!({
+        "app": "x-growth-os",
+        "schemaVersion": 2,
+        "kind": "engine-snapshot",
+        "exportedAt": now_iso(),
+        "engine": "rust",
+        "counts": {"runs": runs.len(), "drafts": drafts.len(), "agentJobs": jobs.len(), "approvals": approvals.len()},
+        "runs": runs,
+        "drafts": drafts,
+        "agentJobs": jobs,
+        "approvals": approvals,
+        "usage": usage,
+    })
+}
+
+fn parsed_field<T>(body: &Value, key: &str) -> Result<Option<Vec<T>>, String>
+where
+    T: serde::de::DeserializeOwned,
+{
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|e| format!("Field '{key}' is invalid: {e}")),
+    }
+}
+
+/// Runs accepted by backup import: engine snapshots carry `runs` (array);
+/// pipeline CLI output (e.g. from a scheduled run) carries a singular
+/// `run` object plus a `drafts` array — both shapes import cleanly.
+fn parse_import_runs(body: &Value) -> Result<Vec<ResearchRun>, String> {
+    let mut runs = parsed_field::<ResearchRun>(body, "runs")?.unwrap_or_default();
+    if runs.is_empty() {
+        if let Some(run) = body.get("run").filter(|v| !v.is_null()) {
+            let r: ResearchRun = serde_json::from_value(run.clone())
+                .map_err(|e| format!("Field 'run' is invalid: {e}"))?;
+            runs.push(r);
+        }
+    }
+    Ok(runs)
+}
+
+fn handle_backup_import(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
+    if RunGuard::is_running(&state.running) {
+        return json_response(stream, state, 409, "Conflict", &json!({
+            "detail": "A run is in progress — wait for it to finish before importing a backup."
+        }));
+    }
+    if !req.body.is_empty() && serde_json::from_slice::<Value>(&req.body).is_err() {
+        return json_response(stream, state, 400, "Bad Request", &json!({"detail": "Request body is not valid JSON."}));
+    }
+    let body = req.body_json();
+    let parse_all = |label: &str| -> Result<Vec<Value>, (u16, String)> {
+        match body.get(label) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => Ok(a.clone()),
+            Some(_) => Err((400, format!("Field '{label}' must be an array."))),
+        }
+    };
+    for label in ["runs", "drafts", "agentJobs", "approvals"] {
+        if let Err((code, msg)) = parse_all(label) {
+            return json_response(stream, state, code, "Bad Request", &json!({"detail": msg}));
+        }
+    }
+    let runs_in: Vec<ResearchRun> = match parse_import_runs(&body) {
+        Ok(v) => v,
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let drafts_in: Vec<Draft> = match parsed_field(&body, "drafts") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let jobs_in: Vec<AgentJob> = match parsed_field(&body, "agentJobs") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let approvals_in: Vec<Approval> = match parsed_field(&body, "approvals") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return json_response(stream, state, 400, "Bad Request", &json!({"detail": e})),
+    };
+    let (mut runs, mut drafts, mut jobs, mut approvals) = (
+        lock_recover(&state.runs),
+        lock_recover(&state.drafts),
+        lock_recover(&state.jobs),
+        lock_recover(&state.approvals),
+    );
+    *runs = merge_new_first(std::mem::take(&mut *runs), runs_in, |r| r.id.clone());
+    *drafts = merge_new_first(std::mem::take(&mut *drafts), drafts_in, |d| d.id.clone());
+    *jobs = merge_new_first(std::mem::take(&mut *jobs), jobs_in, |j| j.id.clone());
+    jobs.truncate(20);
+    *approvals = merge_new_first(std::mem::take(&mut *approvals), approvals_in, |a| a.id.clone());
+    json_response(stream, state, 200, "OK", &json!({
+        "imported": true,
+        "counts": {"runs": runs.len(), "drafts": drafts.len(), "agentJobs": jobs.len(), "approvals": approvals.len()},
+        "note": "Backup records merged into the engine store (de-duplicated by id).",
+    }))
+}
+
 fn handle_score(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Request) -> std::io::Result<()> {
     let body = req.body_json();
     let trend: crate::types::Trend = match serde_json::from_value(body["trend"].clone()) {
@@ -408,4 +769,94 @@ fn handle_transform(stream: &mut TcpStream, state: &Arc<EngineState>, req: &Requ
         }
     };
     json_response(stream, state, 200, "OK", &result)
+}
+
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use crate::usage::UsageLedger;
+
+    #[test]
+    fn backup_value_shape_and_no_secret_keys() {
+        let usage = UsageLedger::new(0.0, 0.0).summary();
+        let v = backup_value(&[], &[], &[], &[], &usage);
+        assert_eq!(v["kind"], "engine-snapshot");
+        assert_eq!(v["schemaVersion"], 2);
+        let text = v.to_string();
+        assert!(!text.contains("X_BEARER_TOKEN"), "no env/token names in snapshot");
+        assert!(!text.to_lowercase().contains("password"), "no credential fields in snapshot");
+    }
+
+    #[test]
+    fn parse_import_runs_accepts_snapshot_and_pipeline_shapes() {
+        // Engine snapshot shape: runs: [...]
+        let snap = json!({"runs": [{
+            "id": "run-snap", "startedAt": "2026-01-01T00:00:00Z", "status": "COMPLETED",
+            "stages": [], "trendsFound": 3, "opportunities": 1, "draftsGenerated": 8,
+            "summary": "s", "provenance": "DEMO DATA"
+        }]});
+        let parsed = parse_import_runs(&snap).expect("snapshot shape must parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "run-snap");
+
+        // Pipeline CLI output shape: singular run + drafts (scheduled runs)
+        let pipe = json!({
+            "engine": "rust",
+            "run": {
+                "id": "run-sched", "startedAt": "2026-01-02T00:00:00Z", "status": "COMPLETED",
+                "stages": [], "trendsFound": 5, "opportunities": 2, "draftsGenerated": 8,
+                "summary": "scheduled", "provenance": "DEMO DATA"
+            },
+            "drafts": []
+        });
+        let parsed = parse_import_runs(&pipe).expect("pipeline shape must parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "run-sched");
+
+        // Neither shape -> empty (not an error)
+        assert!(parse_import_runs(&json!({})).expect("empty ok").is_empty());
+    }
+
+    #[test]
+    fn merge_new_first_dedupes_by_id_incoming_wins() {
+        let existing = vec!["a".to_string(), "b".to_string()];
+        let incoming = vec!["b".to_string(), "c".to_string()];
+        let merged = merge_new_first(existing, incoming, |s| s.clone());
+        assert_eq!(merged, vec!["b".to_string(), "c".to_string(), "a".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn read_request_rejects_oversized_body_without_reading_it() {
+        let (mut client, mut server) = loopback_pair();
+        client
+            .write_all(b"POST /backup/import HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n")
+            .unwrap();
+        // No body is ever sent: with the cap, read_request must refuse
+        // immediately instead of blocking for (or buffering) the body.
+        assert!(read_request(&mut server).is_none());
+    }
+
+    #[test]
+    fn read_request_parses_small_body() {
+        let (mut client, mut server) = loopback_pair();
+        client
+            .write_all(b"POST /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
+            .unwrap();
+        let req = read_request(&mut server).expect("valid request must parse");
+        assert_eq!(req.body, b"hello");
+    }
 }

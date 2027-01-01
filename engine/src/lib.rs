@@ -20,13 +20,21 @@
 //! fast and runs well on modest hardware (8 GB RAM / dual-core), per the
 //! product performance requirements.
 
+pub mod agents;
+pub mod ai;
+pub mod rss;
+pub mod usage;
+pub mod xapi;
 pub mod content;
 pub mod demo;
 pub mod pipeline;
 pub mod scoring;
 pub mod server;
+pub mod schedule;
 pub mod types;
 pub mod util;
 
+pub use agents::{agent_registry, run_agents, AgentDef, AgentEvent, AgentJob, AgentResult, AgentRunInput, Approval};
+pub use usage::UsageLedger;
 pub use pipeline::{run_pipeline, CancelToken, PipelineEvent, RunGuard};
 pub use types::*;
