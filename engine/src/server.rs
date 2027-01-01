@@ -205,6 +205,11 @@ fn cors_headers(state: &EngineState) -> String {
     )
 }
 
+fn origin_allowed(req: &Request, state: &EngineState) -> bool {
+    req.header("origin")
+        .is_none_or(|origin| origin == state.cors_origin)
+}
+
 fn write_response(
     stream: &mut TcpStream,
     state: &EngineState,
@@ -252,6 +257,16 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<EngineState>) -> std::io
     };
     let method = req.method.as_str();
     let path = req.path.as_str();
+
+    if !origin_allowed(&req, state) {
+        return json_response(
+            &mut stream,
+            state,
+            403,
+            "Forbidden",
+            &json!({ "detail": "Origin not allowed." }),
+        );
+    }
 
     if method == "OPTIONS" {
         let head = format!(
@@ -858,5 +873,23 @@ mod request_tests {
             .unwrap();
         let req = read_request(&mut server).expect("valid request must parse");
         assert_eq!(req.body, b"hello");
+    }
+
+    #[test]
+    fn browser_origin_must_match_configured_cors_origin() {
+        let state = EngineState::new(None, "http://localhost:5173".into());
+        let request = |origin: Option<&str>| Request {
+            method: "GET".into(),
+            path: "/runs".into(),
+            query: None,
+            headers: origin
+                .map(|value| vec![("Origin".into(), value.into())])
+                .unwrap_or_default(),
+            body: Vec::new(),
+        };
+
+        assert!(origin_allowed(&request(None), &state));
+        assert!(origin_allowed(&request(Some("http://localhost:5173")), &state));
+        assert!(!origin_allowed(&request(Some("https://attacker.example")), &state));
     }
 }

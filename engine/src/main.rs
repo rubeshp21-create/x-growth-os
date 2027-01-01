@@ -21,6 +21,8 @@ use x_growth_os_engine::pipeline::{run_pipeline, CancelToken, PipelineEvent};
 use x_growth_os_engine::server;
 use x_growth_os_engine::types::PipelineInput;
 
+const DEFAULT_CORS_ORIGIN: &str = "http://localhost:5173";
+
 const HELP: &str = "\
 X GROWTH OS — Rust automation engine
 
@@ -42,7 +44,7 @@ SERVE OPTIONS:
   --host ADDR     Bind address (default 127.0.0.1 — loopback only;
                          0.0.0.0 exposes the engine to your network: set XGROWTH_API_TOKEN first)
   --port N        Bind port (default 8000, env PORT)
-  Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
+  Env: XGROWTH_API_TOKEN (optional local auth), CORS_ORIGIN (default http://localhost:5173),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
 
 SCHEDULE OPTIONS:
@@ -78,6 +80,17 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
 
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+fn resolve_cors_origin(configured: Option<String>) -> String {
+    configured
+        .map(|origin| origin.trim().to_string())
+        .filter(|origin| !origin.is_empty())
+        .unwrap_or_else(|| DEFAULT_CORS_ORIGIN.to_string())
+}
+
+fn has_explicit_public_cors(configured: Option<&str>) -> bool {
+    matches!(configured.map(str::trim), Some(origin) if !origin.is_empty() && origin != "*")
 }
 
 fn usage(msg: &str) -> ! {
@@ -308,14 +321,15 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8000);
     let token = std::env::var("XGROWTH_API_TOKEN").ok().filter(|t| !t.is_empty());
-    let cors = std::env::var("CORS_ORIGIN").unwrap_or_else(|_| "*".into());
+    let configured_cors = std::env::var("CORS_ORIGIN").ok();
+    let cors = resolve_cors_origin(configured_cors.clone());
     let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
     if !loopback && token.is_none() {
         eprintln!("refusing to bind {host}:{port} without XGROWTH_API_TOKEN");
         return ExitCode::from(1);
     }
-    if !loopback && cors.trim() == "*" {
-        eprintln!("refusing to bind {host}:{port} with wildcard CORS; set CORS_ORIGIN to the HTTPS frontend origin");
+    if !loopback && !has_explicit_public_cors(configured_cors.as_deref()) {
+        eprintln!("refusing to bind {host}:{port} without an explicit, non-wildcard CORS_ORIGIN");
         return ExitCode::from(1);
     }
     match server::serve(&host, port, token, cors) {
@@ -324,5 +338,23 @@ fn cmd_serve(args: &[String]) -> ExitCode {
             eprintln!("server error: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cors_defaults_to_local_frontend_origin() {
+        assert_eq!(resolve_cors_origin(None), "http://localhost:5173");
+    }
+
+    #[test]
+    fn public_bind_requires_explicit_non_wildcard_cors_origin() {
+        assert!(!has_explicit_public_cors(None));
+        assert!(!has_explicit_public_cors(Some(" ")));
+        assert!(!has_explicit_public_cors(Some("*")));
+        assert!(has_explicit_public_cors(Some("https://owner.github.io")));
     }
 }

@@ -17,6 +17,12 @@ covers the optional next step: reaching the engine from your phone
   token-guarded engine.
 - Unset/empty on either side = no token checks (loopback personal mode).
 
+The loopback server defaults to allowing browser requests only from
+`http://localhost:5173`. Requests with an `Origin` header must match
+`CORS_ORIGIN`, including preflight and simple requests. When binding outside
+loopback, set `CORS_ORIGIN` explicitly to the exact frontend origin; wildcard
+CORS and a missing origin are rejected at startup.
+
 Generate a token (PowerShell):
 `[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))`
 or bash: `openssl rand -base64 32`. Treat it like a password.
@@ -28,9 +34,10 @@ or bash: `openssl rand -base64 32`. Treat it like a password.
    - PowerShell:
      ```powershell
      $env:XGROWTH_API_TOKEN = "<your-token>"
+     $env:CORS_ORIGIN = "http://localhost:5173"
      .\engine\target\release\x-growth-os-engine.exe serve --host 0.0.0.0 --port 8000
      ```
-   - bash: `XGROWTH_API_TOKEN=<your-token> ./engine/target/release/x-growth-os-engine serve --host 0.0.0.0 --port 8000`
+   - bash: `XGROWTH_API_TOKEN=<your-token> CORS_ORIGIN=http://localhost:5173 ./engine/target/release/x-growth-os-engine serve --host 0.0.0.0 --port 8000`
 3. Windows Firewall will ask to allow the binary on **Private**
    networks — allow it (your home Wi-Fi). Block it on Public networks.
 4. In the app: Settings → Backend URL = `http://<PC-LAN-IP>:8000`

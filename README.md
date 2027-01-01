@@ -89,7 +89,7 @@ cargo run --release -- run --fast --output ../data/latest-research.json
 
 Then in the app: **Integrations → Backend URL** (default `http://localhost:8000`) → **Test Connection**. When the engine answers `/health` with `{"engine":"rust"}`, the Overview button streams the 10-stage cycle from Rust (stage events + drafts + final run). When it is unreachable (e.g. static GitHub Pages hosting), the app automatically falls back to the built-in browser pipeline — toggle in **Settings → "Run Overview automation in the Rust engine…"**.
 
-Endpoints: `GET /health`, `GET /trends`, `GET /competitors`, `GET /runs`, `GET /drafts`, `POST /runs/initiate` (SSE), `POST /runs/cancel`, `POST /engine/run|score|generate|transform`. Optional auth: set `XGROWTH_API_TOKEN` in the engine environment and send it as the `X-Growth-OS-Token` header. Exposed beyond your machine? Use HTTPS and always set the token.
+Endpoints: `GET /health`, `GET /trends`, `GET /competitors`, `GET /runs`, `GET /drafts`, `POST /runs/initiate` (SSE), `POST /runs/cancel`, `POST /engine/run|score|generate|transform`. Local browser requests default to `http://localhost:5173`; browser `Origin` headers must match `CORS_ORIGIN`, including preflight and simple requests. A non-loopback bind requires both `XGROWTH_API_TOKEN` and an explicit, non-wildcard `CORS_ORIGIN`. Exposed beyond your machine? Use HTTPS and always set the token.
 
 > The former FastAPI backend in `backend/` is **legacy** (superseded by the Rust engine) and kept only for reference.
 
