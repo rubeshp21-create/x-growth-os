@@ -95,6 +95,58 @@ class BackendAuthTests(unittest.TestCase):
                     200,
                 )
 
+    def test_supabase_aal2_rejects_missing_and_aal1_sessions(self):
+        request = SimpleNamespace(headers={})
+        with patch.dict(os.environ, {
+            "SUPABASE_URL": "https://project.supabase.co",
+        }, clear=False):
+            with self.assertRaises(HTTPException) as error:
+                main.verify_supabase_aal2(request)
+            self.assertEqual(error.exception.status_code, 401)
+
+        request = SimpleNamespace(headers={"authorization": "Bearer test-token"})
+        with patch.dict(os.environ, {
+            "SUPABASE_URL": "https://project.supabase.co",
+            "SUPABASE_JWT_SECRET": "test-secret",
+            "SUPABASE_OWNER_ID": "",
+        }, clear=False):
+            with patch.object(main.jwt, "decode", return_value={"sub": "owner-1", "aal": "aal1"}):
+                with self.assertRaises(HTTPException) as error:
+                    main.verify_supabase_aal2(request)
+                self.assertEqual(error.exception.status_code, 403)
+
+    def test_supabase_aal2_accepts_owner_and_rejects_cross_user(self):
+        request = SimpleNamespace(headers={"authorization": "Bearer test-token"})
+        env = {
+            "SUPABASE_URL": "https://project.supabase.co",
+            "SUPABASE_JWT_SECRET": "test-secret",
+            "SUPABASE_OWNER_ID": "owner-1",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(main.jwt, "decode", return_value={"sub": "owner-1", "aal": "aal2"}):
+                main.verify_supabase_aal2(request)
+            with patch.object(main.jwt, "decode", return_value={"sub": "other-2", "aal": "aal2"}):
+                with self.assertRaises(HTTPException) as error:
+                    main.verify_supabase_aal2(request)
+                self.assertEqual(error.exception.status_code, 403)
+
+    def test_supabase_aal2_rejects_expired_and_invalid_sessions(self):
+        request = SimpleNamespace(headers={"authorization": "Bearer test-token"})
+        env = {
+            "SUPABASE_URL": "https://project.supabase.co",
+            "SUPABASE_JWT_SECRET": "test-secret",
+            "SUPABASE_OWNER_ID": "",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(main.jwt, "decode", side_effect=main.jwt.ExpiredSignatureError()):
+                with self.assertRaises(HTTPException) as error:
+                    main.verify_supabase_aal2(request)
+                self.assertEqual(error.exception.status_code, 401)
+            with patch.object(main.jwt, "decode", side_effect=main.jwt.InvalidTokenError()):
+                with self.assertRaises(HTTPException) as error:
+                    main.verify_supabase_aal2(request)
+                self.assertEqual(error.exception.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

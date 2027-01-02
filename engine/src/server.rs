@@ -38,6 +38,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use rustls::ServerConfig;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::jwk::JwkSet;
 
 use crate::agents::{agent_registry, run_agents, AgentEvent, AgentJob, AgentRunInput, Approval};
 use crate::usage::{UsageLedger, UsageSummary};
@@ -333,7 +335,7 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn cors_headers(state: &EngineState) -> String {
     format!(
-        "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Growth-OS-Token\r\n",
+        "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Growth-OS-Token\r\n",
         state.cors_origin
     )
 }
@@ -363,6 +365,67 @@ fn write_response(
 
 fn json_response(stream: &mut EngineStream, state: &EngineState, code: u16, reason: &str, value: &Value) -> std::io::Result<()> {
     write_response(stream, state, code, reason, "application/json", &value.to_string())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SupabaseClaims {
+    sub: Option<String>,
+    aal: Option<String>,
+}
+
+/// Verifies a Supabase access token and its signed AAL claim. This is used
+/// when SUPABASE_URL is configured; legacy loopback deployments retain their
+/// existing engine-token behavior when it is not configured.
+fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
+    let supabase_url = std::env::var("SUPABASE_URL").unwrap_or_default().trim().trim_end_matches('/').to_string();
+    if supabase_url.is_empty() {
+        return Ok(());
+    }
+    let token = req.header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or((401, "Supabase bearer token required."))?;
+
+    let secret = std::env::var("SUPABASE_JWT_SECRET").unwrap_or_default();
+    let (key, algorithm) = if !secret.is_empty() {
+        (DecodingKey::from_secret(secret.as_bytes()), Algorithm::HS256)
+    } else {
+        let jwks_url = format!("{supabase_url}/auth/v1/.well-known/jwks.json");
+        let response = minreq::get(jwks_url).send()
+            .map_err(|_| (401, "Could not verify Supabase session."))?;
+        if response.status_code != 200 {
+            return Err((401, "Could not verify Supabase session."));
+        }
+        let jwks: JwkSet = serde_json::from_slice(response.as_bytes())
+            .map_err(|_| (401, "Could not verify Supabase session."))?;
+        let header = decode_header(token).map_err(|_| (401, "Invalid Supabase session."))?;
+        let kid = header.kid.ok_or((401, "Invalid Supabase session."))?;
+        let jwk = jwks.find(&kid).ok_or((401, "Invalid Supabase session."))?;
+        let key = DecodingKey::from_jwk(jwk).map_err(|_| (401, "Could not verify Supabase session."))?;
+        (key, header.alg)
+    };
+
+    let mut validation = Validation::new(algorithm);
+    validation.set_audience(&["authenticated"]);
+    let claims = decode::<SupabaseClaims>(token, &key, &validation)
+        .map_err(|error| match error.kind() {
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature => (401, "Session expired."),
+            _ => (401, "Invalid Supabase session."),
+        })?
+        .claims;
+
+    if claims.aal.as_deref() != Some("aal2") {
+        return Err((403, "AAL2 MFA verification required."));
+    }
+    let owner_id = std::env::var("SUPABASE_OWNER_ID").unwrap_or_default();
+    if !owner_id.is_empty() && claims.sub.as_deref() != Some(owner_id.as_str()) {
+        return Err((403, "Owner-only access denied."));
+    }
+    if claims.sub.is_none() {
+        return Err((401, "Supabase session has no user identity."));
+    }
+    Ok(())
 }
 
 fn authorized(req: &Request, state: &EngineState) -> bool {
@@ -410,10 +473,17 @@ fn handle_connection(mut stream: &mut EngineStream, state: &Arc<EngineState>) ->
         return stream.flush();
     }
 
-    if !(method == "GET" && path == "/health") && !authorized(&req, state) {
-        return json_response(&mut stream, state, 401, "Unauthorized", &json!({
-            "detail": "Missing or invalid X-Growth-OS-Token header."
-        }));
+    if !(method == "GET" && path == "/health") {
+        if !std::env::var("SUPABASE_URL").unwrap_or_default().trim().is_empty() {
+            if let Err((code, detail)) = verify_supabase_aal2(&req) {
+                let reason = if code == 403 { "Forbidden" } else { "Unauthorized" };
+                return json_response(&mut stream, state, code, reason, &json!({ "detail": detail }));
+            }
+        } else if !authorized(&req, state) {
+            return json_response(&mut stream, state, 401, "Unauthorized", &json!({
+                "detail": "Missing or invalid X-Growth-OS-Token header."
+            }));
+        }
     }
 
     match (method, path) {

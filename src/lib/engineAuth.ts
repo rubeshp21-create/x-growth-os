@@ -7,7 +7,10 @@
  * field (Settings → Engine access token): it is stripped from backups
  * and is never synced to Supabase.
  */
-export function engineAuthHeaders(token?: string): Record<string, string> {
+export function engineAuthHeaders(token?: string, supabaseAccessToken?: string): Record<string, string> {
   const t = token?.trim();
-  return t ? { "X-Growth-OS-Token": t } : {};
+  const headers: Record<string, string> = {};
+  if (t) headers["X-Growth-OS-Token"] = t;
+  if (supabaseAccessToken) headers.Authorization = `Bearer ${supabaseAccessToken}`;
+  return headers;
 }

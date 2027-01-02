@@ -180,6 +180,10 @@ export interface AuthSession {
   userId?: string;
   accessToken?: string;
   refreshToken?: string;
+  /** Supabase assurance level decoded from the access-token claims. */
+  assuranceLevel?: "aal1" | "aal2";
+  /** True only after this session has completed an MFA factor challenge. */
+  mfaVerified?: boolean;
   /** Epoch ms when the session expires (Supabase token expiry or local 7-day session). */
   expiresAt: number;
 }

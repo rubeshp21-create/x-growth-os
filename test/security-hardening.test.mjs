@@ -93,3 +93,80 @@ test("security: migration RLS owner policies cover user-owned application tables
   assert.match(settings, /alter table public\.settings enable row level security/);
   assert.match(settings, /auth\.uid\(\) = owner_id/);
 });
+
+test("security: MFA helpers decode AAL claims and call supported Supabase factor endpoints", async () => {
+  const { dir, outfile } = bundleSupabase();
+  const originalFetch = globalThis.fetch;
+  try {
+    const supabase = await import(`${outfile}?mfa-${Date.now()}`);
+    const payload = (aal) => Buffer.from(JSON.stringify({ aal })).toString("base64url");
+    assert.equal(supabase.decodeAal(`header.${payload("aal1")}.sig`), "aal1");
+    assert.equal(supabase.decodeAal(`header.${payload("aal2")}.sig`), "aal2");
+
+    const cfg = { url: "https://project.supabase.co", anonKey: "publishable-test-key" };
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
+      if (String(url).endsWith("/auth/v1/factors")) {
+        if (init.method === "POST") {
+          return new Response(JSON.stringify({
+            id: "factor-1",
+            totp: { qr_code: "data:image/svg+xml;base64,test", secret: "TESTSECRET" },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ all: [
+          { id: "factor-1", factor_type: "totp", status: "verified" },
+          { id: "factor-unverified", factor_type: "totp", status: "unverified" },
+        ] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).includes("/challenge")) {
+        return new Response(JSON.stringify({ id: "challenge-1", expires_at: Math.floor(Date.now() / 1000) + 300 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).includes("/verify")) {
+        if (init.body && JSON.parse(init.body).code === "000000") {
+          return new Response(JSON.stringify({ message: "Invalid TOTP code" }), { status: 400, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({
+          access_token: `header.${payload("aal2")}.sig`,
+          refresh_token: "refresh-test",
+          expires_in: 3600,
+          user: { id: "owner-1" },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ message: "unexpected" }), { status: 404 });
+    };
+
+    const factors = await supabase.listMfaFactors(cfg, "aal1-token");
+    assert.equal(factors[0].status, "verified");
+    assert.equal(factors.some((factor) => factor.status === "unverified"), true);
+    const enrollment = await supabase.enrollTotp(cfg, "aal1-token");
+    assert.equal(enrollment.id, "factor-1");
+    assert.match(enrollment.totp.qr_code, /^data:image/);
+    const challenge = await supabase.challengeTotp(cfg, "aal1-token", "factor-1");
+    assert.equal(challenge.id, "challenge-1");
+    const verified = await supabase.verifyTotp(cfg, "aal1-token", "factor-1", "challenge-1", "123456");
+    assert.equal(verified.assuranceLevel, "aal2");
+    assert.equal(verified.mfaVerified, true);
+    await assert.rejects(
+      supabase.verifyTotp(cfg, "aal1-token", "factor-1", "challenge-1", "000000"),
+      /Invalid TOTP/
+    );
+    assert.equal(calls.some((call) => call.url.includes("/factor-") && call.method === "DELETE"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("security: MFA migration requires AAL2 on owner application policies", () => {
+  const migration = read("supabase/migrations/0003_owner_mfa_aal2.sql");
+  assert.match(migration, /auth\.jwt\(\) ->> 'aal' = 'aal2'/);
+  assert.match(migration, /is_owner_aal2/);
+  assert.match(migration, /owner_mfa_aal2/);
+});

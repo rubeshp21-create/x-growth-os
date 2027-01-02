@@ -5,7 +5,7 @@ import { DEMO_COMPETITORS, DEMO_TRENDS, PIPELINE_STAGES } from "./data/demo";
 import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
 import { validateBackup } from "./lib/backup";
-import { clearPersistedSupabaseSession, hashLocalPassword, loadPersistedSupabaseSession, persistSupabaseSession, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
+import { challengeTotp, clearPersistedSupabaseSession, enrollTotp, hashLocalPassword, listMfaFactors, loadPersistedSupabaseSession, persistSupabaseSession, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig, unenrollTotp, verifyTotp } from "./lib/supabase";
 import { syncAll, type SyncResult } from "./lib/sync";
 import { AGENTS } from "./agents/registry";
 import { runAgentsLocal, type AgentControl } from "./lib/agentRunner";
@@ -47,6 +47,8 @@ interface State {
   activeStages: { id: number; name: string; status: string; detail: string }[];
   lastSync: string | null;
   session: AuthSession | null;
+  mfaPendingSession: AuthSession | null;
+  mfaFactorId: string | null;
   syncStatus: SyncState;
   agentRegistry: AgentDef[];
   agentJobs: AgentJobRecord[];
@@ -71,7 +73,11 @@ interface State {
   clearHistory: () => void;
   restoreBackup: (data: any) => boolean;
   resetDemo: () => void;
-  signIn: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signIn: (username: string, password: string) => Promise<{ ok: boolean; error?: string; mfaRequired?: boolean; enrollmentRequired?: boolean; factorId?: string; qrCode?: string; secret?: string }>;
+  startMfaChallenge: (factorId: string) => Promise<{ ok: boolean; challengeId?: string; error?: string }>;
+  verifyMfa: (factorId: string, challengeId: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  enrollMfa: () => Promise<{ ok: boolean; factorId?: string; qrCode?: string; secret?: string; error?: string }>;
+  unenrollMfa: (factorId: string) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   ensureSession: () => Promise<boolean>;
   setLocalCredentials: (username: string, password: string) => Promise<boolean>;
@@ -92,6 +98,11 @@ let agentAbort: AbortController | null = null;
 let agentControl: AgentControl | null = null;
 let authEpoch = 0;
 const ENGINE_TOKEN_SESSION_STORAGE_KEY = "x-growth-os-engine-token-v1";
+
+function supabaseAccessToken(state: State): string | undefined {
+  const session = state.session;
+  return session?.mode === "supabase" ? session.accessToken : undefined;
+}
 
 function persistEngineTokenForTab(token?: string): void {
   if (typeof sessionStorage === "undefined") return;
@@ -143,6 +154,8 @@ export const useStore = create<State>()(
       activeStages: PIPELINE_STAGES.map((name, i) => ({ id: i + 1, name, status: "PENDING", detail: "" })),
       lastSync: null,
       session: null,
+      mfaPendingSession: null,
+      mfaFactorId: null,
       syncStatus: "idle",
       agentRegistry: AGENTS,
       agentJobs: [],
@@ -171,7 +184,11 @@ export const useStore = create<State>()(
       cancelRun: () => {
         set({ cancelRequested: true });
         rustAbort?.abort();
-        void cancelRustRun(get().settings.backendUrl, get().settings.engineToken);
+        void cancelRustRun(
+          get().settings.backendUrl,
+          get().settings.engineToken,
+          supabaseAccessToken(get())
+        );
       },
       deleteRun: (id) => set((s) => ({ runs: s.runs.filter((r) => r.id !== id) })),
       clearHistory: () => set({ runs: [], lastSync: null }),
@@ -210,6 +227,26 @@ export const useStore = create<State>()(
               await signOutRemote(cfg, session.accessToken, "local");
               return { ok: false, error: "Sign-in was cancelled. Please try again." };
             }
+            if (session.assuranceLevel !== "aal2" || session.mfaVerified !== true) {
+              if (!session.accessToken) {
+                return { ok: false, error: "Supabase returned no access token." };
+              }
+              const factors = await listMfaFactors(cfg, session.accessToken);
+              const verified = factors.find((factor) => factor.status === "verified");
+              set({ mfaPendingSession: session, mfaFactorId: verified?.id || null, session: null, entered: false });
+              if (verified) {
+                return { ok: false, mfaRequired: true, factorId: verified.id };
+              }
+              const enrollment = await enrollTotp(cfg, session.accessToken);
+              set({ mfaFactorId: enrollment.id });
+              return {
+                ok: false,
+                enrollmentRequired: true,
+                factorId: enrollment.id,
+                qrCode: enrollment.totp.qr_code,
+                secret: enrollment.totp.secret,
+              };
+            }
             authEpoch += 1;
             set({ session, entered: true, syncStatus: "idle" });
             persistSupabaseSession(session);
@@ -235,18 +272,87 @@ export const useStore = create<State>()(
           return { ok: false, error: e instanceof Error ? e.message : String(e) };
         }
       },
+      startMfaChallenge: async (factorId) => {
+        const cfg = supabaseConfig(get().settings);
+        const pending = get().mfaPendingSession;
+        if (!cfg || !pending?.accessToken) return { ok: false, error: "The MFA session expired. Sign in again." };
+        try {
+          const challenge = await challengeTotp(cfg, pending.accessToken, factorId);
+          return { ok: true, challengeId: challenge.id };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      verifyMfa: async (factorId, challengeId, code) => {
+        const epoch = authEpoch;
+        const cfg = supabaseConfig(get().settings);
+        const pending = get().mfaPendingSession;
+        if (!cfg || !pending?.accessToken) return { ok: false, error: "The MFA session expired. Sign in again." };
+        try {
+          const verified = await verifyTotp(cfg, pending.accessToken, factorId, challengeId, code);
+          if (epoch !== authEpoch) {
+            await signOutRemote(cfg, verified.accessToken, "local");
+            return { ok: false, error: "Sign-in was cancelled. Please try again." };
+          }
+          const session: AuthSession = {
+            ...verified,
+            username: pending.username,
+            email: pending.email,
+            userId: pending.userId || verified.userId,
+            assuranceLevel: "aal2",
+            mfaVerified: true,
+          };
+          authEpoch += 1;
+          set({ session, mfaPendingSession: null, mfaFactorId: null, entered: true, syncStatus: "idle" });
+          persistSupabaseSession(session);
+          get().pushActivity(`Signed in as ${session.username} (Supabase Auth · AAL2 MFA).`, "success");
+          void get().syncNow();
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      enrollMfa: async () => {
+        const cfg = supabaseConfig(get().settings);
+        const pending = get().mfaPendingSession;
+        if (!cfg || !pending?.accessToken) return { ok: false, error: "The MFA session expired. Sign in again." };
+        try {
+          const enrollment = await enrollTotp(cfg, pending.accessToken);
+          set({ mfaFactorId: enrollment.id });
+          return { ok: true, factorId: enrollment.id, qrCode: enrollment.totp.qr_code, secret: enrollment.totp.secret };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      unenrollMfa: async (factorId) => {
+        const cfg = supabaseConfig(get().settings);
+        const session = get().session;
+        if (!cfg || session?.mode !== "supabase" || !session.accessToken) {
+          return { ok: false, error: "AAL2 sign-in is required." };
+        }
+        if (session.assuranceLevel !== "aal2" || session.mfaVerified !== true) {
+          return { ok: false, error: "AAL2 MFA verification is required." };
+        }
+        try {
+          await unenrollTotp(cfg, session.accessToken, factorId);
+          get().pushActivity("TOTP MFA factor unenrolled.", "alert");
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      },
       signOut: async () => {
         authEpoch += 1;
         const logoutEpoch = authEpoch;
         const s = get();
         const cfg = supabaseConfig(s.settings);
-        const remoteToken = s.session?.mode === "supabase" ? s.session.accessToken : undefined;
+        const remoteToken = s.session?.mode === "supabase" ? s.session.accessToken : s.mfaPendingSession?.accessToken;
         clearPersistedSupabaseSession();
-        set({ session: null, entered: false, syncStatus: "idle" });
+        set({ session: null, mfaPendingSession: null, mfaFactorId: null, entered: false, syncStatus: "idle" });
         const revoked = cfg && remoteToken ? await signOutRemote(cfg, remoteToken) : true;
         if (authEpoch === logoutEpoch) {
           clearPersistedSupabaseSession();
-          set({ session: null, entered: false, syncStatus: "idle" });
+          set({ session: null, mfaPendingSession: null, mfaFactorId: null, entered: false, syncStatus: "idle" });
         }
         s.pushActivity(revoked ? "Signed out. Local and remote sessions cleared." : "Signed out locally. Remote session revocation could not be confirmed; sign in again and retry logout when connected.", revoked ? "info" : "alert");
       },
@@ -255,6 +361,11 @@ export const useStore = create<State>()(
         const s = get().session || loadPersistedSupabaseSession();
         if (!s) return false;
         if (sessionValid(s)) {
+          if (s.mode === "supabase" && (s.assuranceLevel !== "aal2" || s.mfaVerified !== true)) {
+            set({ session: null, mfaPendingSession: s, entered: false });
+            clearPersistedSupabaseSession();
+            return false;
+          }
           if (epoch !== authEpoch) return false;
           set({ session: s });
           persistSupabaseSession(s);
@@ -306,6 +417,10 @@ export const useStore = create<State>()(
         if (!cfg || !s.session || s.session.mode !== "supabase") {
           set({ syncStatus: "local-only" });
           return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Supabase sync unavailable — configure Supabase in Settings and sign in with it.", errors: ["Supabase sync unavailable — configure Supabase in Settings and sign in with it."], collections: [] } as SyncResult;
+        }
+        if (s.session.assuranceLevel !== "aal2" || s.session.mfaVerified !== true) {
+          set({ syncStatus: "error" });
+          return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "AAL2 MFA verification is required for Supabase sync.", errors: ["AAL2 MFA verification is required."], collections: [] } as SyncResult;
         }
         set({ syncStatus: "syncing" });
         try {
@@ -359,6 +474,14 @@ export const useStore = create<State>()(
       runAgentWorkflow: async (mode, target) => {
         if (get().agentsRunning) return; // duplicate-run protection
         const settings = get().settings;
+        if (supabaseConfig(settings) && (
+          get().session?.mode !== "supabase"
+          || get().session?.assuranceLevel !== "aal2"
+          || get().session?.mfaVerified !== true
+        )) {
+          get().pushActivity("AAL2 MFA verification is required to run the agent workflow.", "alert");
+          return;
+        }
         const delayMs = settings.reduceMotion ? 40 : 150;
         set({ agentsRunning: true, agentsPaused: false, agentResults: [], currentAgentId: null });
         const scope = mode === "full" ? "full 40-agent workflow" : mode === "department" ? `department ${target?.department}` : `agent ${target?.agentId}`;
@@ -387,6 +510,7 @@ export const useStore = create<State>()(
               const job = await runAgentsViaRust({
                 backendUrl: settings.backendUrl,
                 engineToken: settings.engineToken,
+                supabaseAccessToken: supabaseAccessToken(get()),
                 input: { ...ctx, mode, department: target?.department, agentId: target?.agentId, stageDelayMs: delayMs, dailySpendLimitUsd: settings.dailySpendLimitUsd || 0, monthlySpendLimitUsd: settings.monthlySpendLimitUsd || 0 },
                 signal: agentAbort.signal,
                 onStarted, onFinished,
@@ -415,24 +539,39 @@ export const useStore = create<State>()(
       pauseAgentRun: () => {
         if (agentControl) agentControl.paused = true;
         set({ agentsPaused: true });
-        void pauseRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        void pauseRustAgents(get().settings.backendUrl, get().settings.engineToken, supabaseAccessToken(get()));
         get().pushActivity("Agent workflow paused (takes effect between agents).", "info");
       },
       resumeAgentRun: () => {
         if (agentControl) agentControl.paused = false;
         set({ agentsPaused: false });
-        void resumeRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        void resumeRustAgents(get().settings.backendUrl, get().settings.engineToken, supabaseAccessToken(get()));
         get().pushActivity("Agent workflow resumed.", "info");
       },
       cancelAgentRun: () => {
         if (agentControl) agentControl.cancelled = true;
         agentAbort?.abort();
-        void cancelRustAgents(get().settings.backendUrl, get().settings.engineToken);
+        void cancelRustAgents(get().settings.backendUrl, get().settings.engineToken, supabaseAccessToken(get()));
         set({ agentsPaused: false });
         get().pushActivity("Agent workflow cancellation requested.", "alert");
       },
       decideApproval: (id, decision) => {
-        void decideApprovalViaRust(get().settings.backendUrl, id, decision, get().settings.engineToken);
+        const settings = get().settings;
+        if (supabaseConfig(settings) && (
+          get().session?.mode !== "supabase"
+          || get().session?.assuranceLevel !== "aal2"
+          || get().session?.mfaVerified !== true
+        )) {
+          get().pushActivity("AAL2 MFA verification is required to decide approvals.", "alert");
+          return;
+        }
+        void decideApprovalViaRust(
+          get().settings.backendUrl,
+          id,
+          decision,
+          get().settings.engineToken,
+          supabaseAccessToken(get())
+        );
         set((st) => ({ approvals: st.approvals.map((a) => (a.id === id ? { ...a, status: decision === "approve" ? "approved" as const : "rejected" as const, decidedAt: now() } : a)) }));
         get().pushActivity(decision === "approve" ? "Approval granted — item is ready for YOU to send manually. Nothing was sent automatically." : "Approval rejected — item will not be sent.", decision === "approve" ? "success" : "alert");
       },
@@ -441,6 +580,14 @@ export const useStore = create<State>()(
       initiate: async () => {
         if (get().running) return; // duplicate-run protection
         const settings = get().settings;
+        if (supabaseConfig(settings) && (
+          get().session?.mode !== "supabase"
+          || get().session?.assuranceLevel !== "aal2"
+          || get().session?.mfaVerified !== true
+        )) {
+          get().pushActivity("AAL2 MFA verification is required to initiate research.", "alert");
+          return;
+        }
         if (settings.useRustEngine === false) {
           await get().initiateLocal();
           return;
@@ -465,6 +612,7 @@ export const useStore = create<State>()(
           const output = await runPipelineViaRust({
             backendUrl: settings.backendUrl,
             engineToken: settings.engineToken,
+            supabaseAccessToken: supabaseAccessToken(get()),
             signal: rustAbort.signal,
             input: {
               trends: get().trends,
@@ -541,6 +689,14 @@ export const useStore = create<State>()(
       initiateLocal: async () => {
         const s = get();
         if (s.running) return; // duplicate-run protection
+        if (supabaseConfig(s.settings) && (
+          s.session?.mode !== "supabase"
+          || s.session?.assuranceLevel !== "aal2"
+          || s.session?.mfaVerified !== true
+        )) {
+          get().pushActivity("AAL2 MFA verification is required to initiate research.", "alert");
+          return;
+        }
         const runId = uid("run");
         const started = now();
         set({
