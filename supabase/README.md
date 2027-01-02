@@ -44,9 +44,15 @@ to that user's email.
 - Supabase Auth itself is email+password, so the app sends the configured
   owner email + your password to Supabase over HTTPS. Your password is never
   stored by the app — only a short-lived session token in this browser.
-- Sessions persist until they expire; the app silently refreshes them and
-  returns to the login screen if a refresh fails (session-expiry handling).
-- **Logout** (header button) ends the session remotely and locally.
+- Access and refresh tokens are stored in tab-scoped `sessionStorage` so a
+  page refresh can restore the login; expired access tokens are refreshed
+  using Supabase Auth. This is browser storage readable by same-origin
+  JavaScript, not a secure vault: an XSS compromise could steal the tokens.
+  Keep the app's XSS defenses in place and rely on Supabase Auth + RLS for
+  account and data security.
+- **Logout** (header button) clears local session state immediately and asks
+  Supabase Auth to revoke the session. If remote revocation cannot be
+  confirmed, the app reports that the session was cleared locally.
 
 ## Local offline gate (optional)
 

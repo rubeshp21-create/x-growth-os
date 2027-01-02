@@ -7,7 +7,7 @@ import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv, scoreTrend } from "../lib/engine";
 import { approvalsToCsv, jobsToCsv, runReportMarkdown, runsToCsv, trendsToCsv } from "../lib/exports";
 import { buildBackup } from "../lib/backup";
-import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
+import { fetchSchemaVersion, supabaseConfig, supabaseConfigError, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import { engineAuthHeaders } from "../lib/engineAuth";
 import { runDiagnostics, type DiagRow, type DiagStatus } from "../lib/diagnostics";
@@ -185,7 +185,10 @@ export function Integrations() {
   useEffect(() => { void refreshApis(); }, []);
   const testSupabase = async () => {
     const cfg = supabaseConfig(settings);
-    if (!cfg) { setSbResult("Supabase is not configured yet. Set the Project URL + anon key in Settings → Owner Authentication & Sync (guide: supabase/README.md)."); return; }
+    if (!cfg) {
+      setSbResult(supabaseConfigError(settings) || "Supabase configuration is invalid.");
+      return;
+    }
     setSbResult("Testing Supabase connection…");
     try {
       const ok = await testSupabaseConnection(cfg);
@@ -241,7 +244,7 @@ export function Integrations() {
           <input value={settings.backendUrl} onChange={(e) => setSettings({ ...settings, backendUrl: e.target.value })} className="input font-mono text-xs" placeholder="http://localhost:8000" />
           <label className="lbl mt-4">Engine access token (optional)</label>
           <input type="password" autoComplete="off" value={settings.engineToken ?? ""} onChange={(e) => setSettings({ ...settings, engineToken: e.target.value })} className="input font-mono text-xs" placeholder="Only if the engine runs with XGROWTH_API_TOKEN set" />
-          <p className="text-xs text-slate-500 mt-1">Device-only: never synced or backed up. Required when the engine is exposed beyond loopback (LAN / remote). See docs/REMOTE_ENGINE.md.</p>
+          <p className="text-xs text-slate-500 mt-1">Device-only: kept in this tab session (including reloads), never synced or backed up. Required when the engine is exposed beyond loopback (LAN / remote). See docs/REMOTE_ENGINE.md.</p>
           <button disabled={testing} onClick={() => void test()} className="btn-primary px-5 py-3 text-xs mt-3 flex items-center gap-2"><RefreshCw size={13} className={testing ? "animate-spin" : ""} /> {testing ? "Testing…" : "Test connection"}</button>
           {testResult && <p className="text-xs text-slate-300 mt-3 leading-relaxed">{testResult}</p>}
           <div className="mt-5 space-y-2 text-xs text-slate-400">

@@ -22,7 +22,25 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return; // never cache cross-origin (fonts/APIs handled by network)
   event.respondWith(
-    caches.match(request).then((cached) => {
+    (async () => {
+      const cached = await caches.match(request);
+      const appDocument = request.mode === "navigate"
+        || url.pathname.endsWith("/")
+        || url.pathname.endsWith("/index.html");
+
+      if (appDocument) {
+        try {
+          const response = await fetch(request, { cache: "no-store" });
+          if (response && response.status === 200 && response.type === "basic") {
+            const copy = response.clone();
+            void caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        } catch {
+          return cached || caches.match("./index.html");
+        }
+      }
+
       const network = fetch(request).then((res) => {
         if (res && res.status === 200 && res.type === "basic") {
           const copy = res.clone();
@@ -31,6 +49,6 @@ self.addEventListener("fetch", (event) => {
         return res;
       }).catch(() => cached || caches.match("./index.html"));
       return cached || network;
-    })
+    })()
   );
 });
