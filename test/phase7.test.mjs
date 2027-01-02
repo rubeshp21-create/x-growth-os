@@ -54,6 +54,36 @@ test("engine token check is constant-time and bind defaults to loopback", () => 
   assert.ok(main.includes('.unwrap_or_else(|| "127.0.0.1".into())'), "default host must be 127.0.0.1");
 });
 
+test("engine CORS defaults to local frontend and rejects untrusted browser origins", () => {
+  const main = readFileSync("engine/src/main.rs", "utf8");
+  assert.ok(main.includes('const DEFAULT_CORS_ORIGIN: &str = "http://localhost:5173"'));
+  assert.ok(main.includes("validate_public_tls"));
+  assert.ok(main.includes("XGROWTH_TLS_CERT"));
+  assert.ok(main.includes("XGROWTH_TLS_KEY"));
+  const server = readFileSync("engine/src/server.rs", "utf8");
+  assert.ok(server.includes("if !origin_allowed(&req, state)"));
+  assert.ok(server.includes("browser_origin_must_match_configured_cors_origin"));
+});
+
+test("workflow tokens are least-privilege and Pages deploy permissions are job-scoped", () => {
+  const pages = readFileSync(".github/workflows/pages.yml", "utf8");
+  assert.ok(pages.includes("  build:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read"));
+  assert.ok(pages.includes("      pages: write\n      id-token: write"));
+  assert.ok(!pages.startsWith("name: Deploy to GitHub Pages\n\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\npermissions:\n  contents: read\n  pages: write"));
+  for (const workflow of [".github/workflows/rust.yml", ".github/workflows/android.yml"]) {
+    assert.ok(readFileSync(workflow, "utf8").includes("permissions:\n  contents: read"), `${workflow} must use a read-only token`);
+  }
+});
+
+test("Rust and legacy backends have bounded or loopback-only request access", () => {
+  const engine = readFileSync("engine/src/server.rs", "utf8");
+  assert.ok(engine.includes("const MAX_REQUESTS_PER_MINUTE: usize = 600"));
+  assert.ok(engine.includes("if !state.allow_request()"));
+  const backend = readFileSync("backend/main.py", "utf8");
+  assert.ok(backend.includes("hmac.compare_digest(x_growth_os_token, API_TOKEN)"));
+  assert.ok(backend.includes("if not is_loopback_host(host):"));
+});
+
 test("PostgREST owner filter values are URL-encoded", () => {
   const sync = readFileSync("src/lib/sync.ts", "utf8");
   assert.ok(sync.includes("owner_id=eq.${encodeURIComponent(ownerId)}"), "owner_id filter must be encoded");

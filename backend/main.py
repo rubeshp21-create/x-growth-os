@@ -10,9 +10,13 @@ Responsibilities:
 Run:
     cd backend && pip install -r requirements.txt && uvicorn main:app --reload --port 8000
 Secrets: copy .env.example -> .env and fill locally. .env is gitignored.
+Local tokenless use requires XGROWTH_ALLOW_TOKENLESS_LOOPBACK=1; proxy or
+remote deployments must set XGROWTH_API_TOKEN.
 """
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import os
 import sqlite3
@@ -86,6 +90,17 @@ def delete_row(table: str, _id: str) -> bool:
         n = c.execute(f"DELETE FROM {table} WHERE id = ?", (_id,)).rowcount
     return n > 0
 
+def is_loopback_host(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or (
+        isinstance(address, ipaddress.IPv6Address)
+        and address.ipv4_mapped is not None
+        and address.ipv4_mapped.is_loopback
+    )
+
 # ---------------- security: optional token + simple rate limit ----------------
 
 _rate: dict[str, list[float]] = {}
@@ -110,14 +125,53 @@ class JSONResponseLike:
     async def __call__(self, scope, receive, send):  # pragma: no cover
         await self._r(scope, receive, send)
 
-def require_token(x_growth_os_token: str | None = Header(default=None)) -> None:
+def require_token(request: Request, x_growth_os_token: str | None = Header(default=None)) -> None:
     """If XGROWTH_API_TOKEN is set, every non-health request must present it.
 
-    Local personal mode (no token configured) works without friction;
-    any remotely exposed deployment MUST set the token and use HTTPS.
+    Reverse-proxy mode requires a configured token. Tokenless mode is restricted
+    to an explicitly enabled direct-loopback deployment.
     """
-    if API_TOKEN and x_growth_os_token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+    proxy_mode = os.environ.get("XGROWTH_PROXY_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+    require_tls = os.environ.get("XGROWTH_REQUIRE_TLS", "").strip().lower() in {"1", "true", "yes", "on"}
+    if proxy_mode and not require_tls:
+        raise HTTPException(status_code=401, detail="Set XGROWTH_REQUIRE_TLS=1 for proxy mode.")
+    if API_TOKEN:
+        if not x_growth_os_token or not hmac.compare_digest(x_growth_os_token, API_TOKEN):
+            raise HTTPException(status_code=401, detail="Missing or invalid X-Growth-OS-Token.")
+        if require_tls and getattr(request, "url", None) is not None and request.url.scheme != "https":
+            raise HTTPException(status_code=401, detail="HTTPS is required for this deployment.")
+        return
+    if proxy_mode:
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for proxy mode.")
+    headers = getattr(request, "headers", {})
+    malformed_proxy_headers = any(
+        name.lower() == "forwarded"
+        or name.lower().startswith("x-forwarded-")
+        or name.lower() in {
+            "x-real-ip",
+            "x-client-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "x-envoy-external-address",
+        }
+        for name in headers
+    )
+    if malformed_proxy_headers:
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN when using a proxy.")
+    configured_bind_host = os.environ.get("XGROWTH_BIND_HOST", os.environ.get("HOST", "")).strip()
+    if configured_bind_host and not is_loopback_host(configured_bind_host):
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
+    host = request.client.host if request.client else ""
+    if not is_loopback_host(host):
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN for non-loopback access.")
+    explicit_loopback = os.environ.get("XGROWTH_ALLOW_TOKENLESS_LOOPBACK", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not explicit_loopback:
+        raise HTTPException(status_code=401, detail="Configure XGROWTH_API_TOKEN or explicitly enable tokenless loopback mode.")
 
 # ---------------- models ----------------
 

@@ -387,6 +387,8 @@ name = "x-growth-os-engine"
 version = "1.0.0"
 dependencies = [
  "minreq",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
 ]

@@ -54,7 +54,7 @@ In the app: **Integrations → Backend URL** defaults to `http://localhost:8000`
 | `POST /engine/generate` | `{trends?, voice?, weights?, count?, runId?}` → `{drafts}` |
 | `POST /engine/transform` | `{op: shorten\|expand\|improveHook\|changeTone\|toThread\|charCount\|enforceLength, text, tone?}` |
 
-Env: `XGROWTH_API_TOKEN` (optional `X-Growth-OS-Token` auth, `/health` exempt), `CORS_ORIGIN` (default `*`), `XGROWTH_RUNS_FILE` (append completed runs as JSONL), `HOST`/`PORT` for `serve`.
+Env: `XGROWTH_API_TOKEN` (optional local `X-Growth-OS-Token` auth, `/health` exempt), `CORS_ORIGIN` (default `http://localhost:5173`; required explicitly for non-loopback binds), `XGROWTH_TLS_CERT` and `XGROWTH_TLS_KEY` (required for non-loopback HTTPS), `XGROWTH_RUNS_FILE` (append completed runs as JSONL), `HOST`/`PORT` for `serve`. Public or non-loopback binds refuse plaintext startup and load a validated PEM certificate/private key before listening. Browser `Origin` headers must match the configured origin; requests without an `Origin` header remain available for local CLI use. The listener limits the process to 600 requests per rolling minute; this is not a DDoS defense.
 
 ## Why std-only networking?
 

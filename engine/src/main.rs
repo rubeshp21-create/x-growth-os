@@ -21,6 +21,8 @@ use x_growth_os_engine::pipeline::{run_pipeline, CancelToken, PipelineEvent};
 use x_growth_os_engine::server;
 use x_growth_os_engine::types::PipelineInput;
 
+const DEFAULT_CORS_ORIGIN: &str = "http://localhost:5173";
+
 const HELP: &str = "\
 X GROWTH OS — Rust automation engine
 
@@ -42,7 +44,9 @@ SERVE OPTIONS:
   --host ADDR     Bind address (default 127.0.0.1 — loopback only;
                          0.0.0.0 exposes the engine to your network: set XGROWTH_API_TOKEN first)
   --port N        Bind port (default 8000, env PORT)
-  Env: XGROWTH_API_TOKEN (optional auth), CORS_ORIGIN (default *),
+  Env: XGROWTH_API_TOKEN (required for non-loopback auth),
+       CORS_ORIGIN (exact browser origin),
+       XGROWTH_TLS_CERT and XGROWTH_TLS_KEY (required for non-loopback HTTPS),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
 
 SCHEDULE OPTIONS:
@@ -78,6 +82,55 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
 
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+fn resolve_cors_origin(configured: Option<String>) -> String {
+    configured
+        .map(|origin| origin.trim().to_string())
+        .filter(|origin| !origin.is_empty())
+        .unwrap_or_else(|| DEFAULT_CORS_ORIGIN.to_string())
+}
+
+fn has_explicit_public_cors(configured: Option<&str>) -> bool {
+    let Some(origin) = configured.map(str::trim).filter(|origin| !origin.is_empty()) else {
+        return false;
+    };
+    if origin == "*" || !origin.starts_with("https://") {
+        return false;
+    }
+    let host = &origin["https://".len()..];
+    !host.is_empty()
+        && !host.contains('/')
+        && !host.contains(char::is_whitespace)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host.trim(), "127.0.0.1" | "localhost" | "::1")
+}
+
+fn validate_public_tls(
+    host: &str,
+    token: Option<&str>,
+    configured_cors: Option<&str>,
+    cert_path: Option<&str>,
+    key_path: Option<&str>,
+) -> Result<(), String> {
+    if is_loopback_host(host) {
+        return Ok(());
+    }
+    if token.is_none() {
+        return Err(format!("refusing to bind {host} without XGROWTH_API_TOKEN"));
+    }
+    if !has_explicit_public_cors(configured_cors) {
+        return Err(format!("refusing to bind {host} without an explicit, non-wildcard CORS_ORIGIN"));
+    }
+    let cert = cert_path.map(str::trim).filter(|value| !value.is_empty());
+    let key = key_path.map(str::trim).filter(|value| !value.is_empty());
+    match (cert, key) {
+        (Some(_), Some(_)) => Ok(()),
+        (None, _) => Err(format!("refusing to bind {host}: set XGROWTH_TLS_CERT for HTTPS")),
+        (_, None) => Err(format!("refusing to bind {host}: set XGROWTH_TLS_KEY for HTTPS")),
+    }
 }
 
 fn usage(msg: &str) -> ! {
@@ -308,21 +361,86 @@ fn cmd_serve(args: &[String]) -> ExitCode {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8000);
     let token = std::env::var("XGROWTH_API_TOKEN").ok().filter(|t| !t.is_empty());
-    let cors = std::env::var("CORS_ORIGIN").unwrap_or_else(|_| "*".into());
-    let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
-    if !loopback && token.is_none() {
-        eprintln!("refusing to bind {host}:{port} without XGROWTH_API_TOKEN");
+    let configured_cors = std::env::var("CORS_ORIGIN").ok();
+    let cors = resolve_cors_origin(configured_cors.clone());
+    let cert_path = std::env::var("XGROWTH_TLS_CERT").ok();
+    let key_path = std::env::var("XGROWTH_TLS_KEY").ok();
+    if let Err(msg) = validate_public_tls(
+        &host,
+        token.as_deref(),
+        configured_cors.as_deref(),
+        cert_path.as_deref(),
+        key_path.as_deref(),
+    ) {
+        eprintln!("{msg}");
         return ExitCode::from(1);
     }
-    if !loopback && cors.trim() == "*" {
-        eprintln!("refusing to bind {host}:{port} with wildcard CORS; set CORS_ORIGIN to the HTTPS frontend origin");
-        return ExitCode::from(1);
-    }
-    match server::serve(&host, port, token, cors) {
+    let serve_result = if is_loopback_host(&host) {
+        server::serve(&host, port, token, cors)
+    } else {
+        let cert = cert_path.as_deref().expect("TLS certificate validated above");
+        let key = key_path.as_deref().expect("TLS key validated above");
+        match server::load_tls_config(cert, key) {
+            Ok(config) => server::serve_tls(&host, port, token, cors, config),
+            Err(msg) => {
+                eprintln!("{msg}");
+                return ExitCode::from(1);
+            }
+        }
+    };
+    match serve_result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("server error: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cors_defaults_to_local_frontend_origin() {
+        assert_eq!(resolve_cors_origin(None), "http://localhost:5173");
+    }
+
+    #[test]
+    fn public_bind_requires_explicit_non_wildcard_cors_origin() {
+        assert!(!has_explicit_public_cors(None));
+        assert!(!has_explicit_public_cors(Some(" ")));
+        assert!(!has_explicit_public_cors(Some("*")));
+        assert!(!has_explicit_public_cors(Some("http://example.com")));
+        assert!(has_explicit_public_cors(Some("https://owner.github.io")));
+    }
+
+    #[test]
+    fn public_bind_rejects_plain_http_and_requires_tls_files() {
+        assert!(validate_public_tls("0.0.0.0", None, Some("https://example.com"), None, None).is_err());
+        assert!(validate_public_tls("0.0.0.0", Some("token"), None, None, None).is_err());
+        assert!(validate_public_tls(
+            "0.0.0.0",
+            Some("token"),
+            Some("https://example.com"),
+            None,
+            None,
+        )
+        .is_err());
+        assert!(validate_public_tls(
+            "0.0.0.0",
+            Some("token"),
+            Some("https://example.com"),
+            Some("/secure/cert.pem"),
+            Some("/secure/key.pem"),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn loopback_bind_preserves_plain_http_development() {
+        assert!(validate_public_tls("127.0.0.1", None, None, None, None).is_ok());
+        assert!(validate_public_tls("localhost", None, None, None, None).is_ok());
+        assert!(validate_public_tls("::1", None, None, None, None).is_ok());
     }
 }
