@@ -12,7 +12,15 @@ const workflow = readFileSync(".github/workflows/android.yml", "utf8");
 test("Android workflow pins the verified toolchain (JDK 21, SDK 35, Node 22)", () => {
   assert.ok(workflow.includes("java-version: 21"), "Capacitor 7.6.x needs JDK 21 (VERSION_21)");
   assert.ok(!workflow.includes("java-version: 17"), "JDK 17 cannot compile @capacitor/android 7.6.x");
-  assert.ok(workflow.includes('sdkmanager "platforms;android-35" "build-tools;35.0.0"'), "SDK 35 packages must be installed explicitly");
+  const majorWorkflow = readFileSync(".github/workflows/android-major-release.yml", "utf8");
+  for (const [name, config] of [["Android build", workflow], ["Android major release", majorWorkflow]]) {
+    assert.ok(config.includes("android-actions/setup-android@v4"), `${name} must use the maintained SDK setup action`);
+    assert.ok(config.includes("packages: platform-tools"), `${name} must not request the deprecated tools package`);
+    assert.ok(config.includes('sdkmanager --sdk_root="$SDK_ROOT" --install "platforms;android-35" "build-tools;35.0.0"'), `${name} must install SDK 35 explicitly`);
+    assert.ok(config.includes('test -d "$SDK_ROOT/platforms/android-35"') && config.includes('test -d "$BUILD_TOOLS"'), `${name} must verify platform 35 and Build Tools 35.0.0`);
+    assert.ok(config.includes('echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"') && config.includes('echo "$BUILD_TOOLS" >> "$GITHUB_PATH"'), `${name} must persist Android tools on PATH`);
+    assert.ok(config.includes("command -v sdkmanager") && config.includes("command -v adb") && config.includes("command -v aapt"), `${name} must verify Android SDK commands on PATH`);
+  }
   assert.ok(workflow.includes("node-version: 22"), "CI must use Node 22");
 });
 
