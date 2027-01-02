@@ -21,8 +21,9 @@ test("Android workflow installs lockfile-exact deps and generates the platform",
   assert.ok(!workflow.includes("npm install @capacitor/core"), "floating Capacitor installs would pull Node-24-only v9");
   assert.ok(workflow.includes("npx cap add android"), "CI must generate the gitignored android/ platform");
   assert.ok(workflow.includes("npx cap sync android"), "CI must sync web assets into the platform");
-  assert.ok(workflow.includes("./gradlew assembleDebug"), "debug build step missing");
-  assert.ok(workflow.includes("./gradlew assembleRelease"), "release build step missing");
+  assert.ok(workflow.includes("./gradlew testDebugUnitTest assembleDebug"), "debug build and Android unit tests are required");
+  assert.ok(workflow.includes("./gradlew testDebugUnitTest assembleRelease"), "release build and Android unit tests are required");
+  assert.ok(workflow.includes("scripts/prepare-android-update-plugin.mjs"), "generated Android project must register the secure update bridge");
 });
 
 test("release signing flows from secrets via the appended gradle snippet only", () => {

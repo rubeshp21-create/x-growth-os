@@ -66,6 +66,48 @@ The keystore, `keystore.properties`, and passwords must **never**
 enter git — `.gitignore` blocks `*.keystore`, `*.jks`, and
 `keystore.properties`, and CI only materializes them inside the job.
 
+Never generate a replacement keystore for an application that is already
+installed. The signed update workflow deliberately fails unless its APK
+certificate digest matches the pinned existing release certificate.
+
+## Official major-version APK updates
+
+The app checks GitHub's public `releases/latest` API at startup, on
+foreground, and every six hours while visible. It ignores commits, ordinary
+releases, drafts, prereleases, malformed metadata, same-major updates, and
+downgrades. The official release workflow adds an `XGOS_MAJOR_RELEASE`
+metadata marker only after a manually requested stable release passes its
+build and signing checks.
+
+The in-app update button first downloads and verifies the APK. The native
+Capacitor bridge restricts downloads to this repository's versioned release
+asset, verifies SHA-256, package ID, version code, and that every APK signing
+certificate matches the installed app. Only then can the user open Android's
+package installer and confirm the update. No app data is deleted. Temporary
+APK files are removed after an installer result or dismissal, and abandoned
+cache files are pruned after 24 hours.
+
+The **Publish Official Android Major Release** workflow is manual and only
+runs from `main`. Before using it, configure these repository Actions
+variables using the existing release key:
+
+| Variable | Value |
+|----------|-------|
+| `ANDROID_RELEASE_MAINTAINERS` | Comma-separated GitHub usernames explicitly allowed to request a release. |
+| `ANDROID_SIGNING_CERT_SHA256` | The lowercase or uppercase 64-character SHA-256 digest of the existing APK signing certificate. This is public certificate data, not a keystore secret. |
+
+Also configure the `official-android-major-release` GitHub Environment with
+required reviewers. The workflow creates only a stable release after this
+approval and after checking the signed APK package, version, and certificate.
+It publishes the versioned APK and its `.sha256` sidecar; debug APKs are not
+published. The four existing `ANDROID_*` keystore secrets remain required.
+
+No official release currently exists, so installed apps will not receive a
+major-update notification until an authorized maintainer publishes the first
+approved release. Android may defer prompting for the unknown-app install
+permission until the user opens the install flow. Physical Android-device
+verification is still required before accepting the implementation.
+
 ## Build path B — local
 
 Prereqs: Node ≥ 20.19, JDK 21, Android SDK 35
@@ -77,6 +119,7 @@ npm run build
 npx cap add android
 cat .github/android-signing.gradle >> android/app/build.gradle   # release only
 npx cap sync android
+node scripts/prepare-android-update-plugin.mjs
 cd android && ./gradlew assembleDebug        # or assembleRelease with keystore.properties present
 ```
 

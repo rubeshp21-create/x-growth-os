@@ -1,0 +1,121 @@
+name: Publish Official Android Major Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New stable app version (X.Y.Z with a higher major, for example 2.0.0)"
+        required: true
+        type: string
+      release_notes:
+        description: "Short user-facing release notes"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: official-android-major-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK tools for APK inspection
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Validate maintainer, version and prior approved releases
+        env:
+          ANDROID_RELEASE_MAINTAINERS: ${{ vars.ANDROID_RELEASE_MAINTAINERS }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/validate-android-major-release.mjs "$VERSION"
+      - name: Require existing stable release signing identity
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          for value in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD EXPECTED_CERT_SHA256; do
+            if [ -z "${!value}" ]; then echo "::error::Required Android signing value $value is missing."; exit 1; fi
+          done
+          if ! printf '%s' "$EXPECTED_CERT_SHA256" | grep -Eq '^[A-Fa-f0-9]{64}$'; then
+            echo "::error::ANDROID_SIGNING_CERT_SHA256 must be the existing release certificate's 64-character SHA-256 digest."; exit 1
+          fi
+      - name: Install dependencies (lockfile-pinned)
+        run: npm ci
+      - name: Build web app
+        run: npm run build
+      - name: Generate Android project, preserve signing and add verified update bridge
+        env:
+          XGOS_ANDROID_VERSION: ${{ inputs.version }}
+        run: |
+          npx cap add android
+          cat .github/android-signing.gradle >> android/app/build.gradle
+          npx cap sync android
+          node scripts/prepare-android-update-plugin.mjs
+      - name: Build and test signed release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+          cat > android/keystore.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          cd android && ./gradlew testDebugUnitTest assembleRelease
+      - name: Verify APK package, signature and checksum
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          FINAL_APK="x-growth-os-v${VERSION}.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" > apksigner-report.txt
+          AAPT="$AAPT" node scripts/validate-android-apk-metadata.mjs "$APK" "$VERSION" "$(node -p 'require("./package.json").version')"
+          CERT_SHA256=$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/ { print tolower($2); exit }' apksigner-report.txt)
+          if [ "$CERT_SHA256" != "$(printf '%s' "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]')" ]; then
+            echo "::error::APK signer differs from the pinned existing release identity."; exit 1
+          fi
+          cp "$APK" "$FINAL_APK"
+          sha256sum "$FINAL_APK" > "$FINAL_APK.sha256"
+          echo "Verified signed APK metadata for version $VERSION"
+      - name: Publish stable release and verified APK assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          APK="x-growth-os-v${VERSION}.apk"
+          printf '%s\n\n' "$RELEASE_NOTES" > release-notes.md
+          jq -n --arg version "$VERSION" --arg apk "$APK" --arg sha256 "$(sha256sum "$APK" | cut -d ' ' -f1)" \
+            --arg packageId "os.xgrowth.app" --arg signingCertificateSha256 "$EXPECTED_CERT_SHA256" \
+            '{schema:1,channel:"stable",approvedMajor:true,version:$version,packageId:$packageId,apkAsset:$apk,sha256:$sha256,signingCertificateSha256:($signingCertificateSha256|ascii_downcase)}' > release-metadata.json
+          printf '\nAPK asset: `%s`\nSHA-256 sidecar: `%s.sha256`\n\n<!-- XGOS_MAJOR_RELEASE\n' "$APK" "$APK" >> release-notes.md
+          cat release-metadata.json >> release-notes.md
+          printf '\n-->\n' >> release-notes.md
+          gh release create "v${VERSION}" "$APK" "$APK.sha256" \
+            --target main --title "X GROWTH OS ${VERSION}" --notes-file release-notes.md
