@@ -47,8 +47,10 @@ engine is unaffected (single static binary, `cargo build --release`).
 - **Frontend injection:** zero `dangerouslySetInnerHTML` / `innerHTML` /
   `eval` / `new Function` in `src/` (regression-tested) — React escaping
   is the only HTML path.
-- **Engine auth gate:** when `XGROWTH_API_TOKEN` is set, every route
-  except `GET /health` returns 401 without the header (live-smoked).
+- **Engine auth gate:** protected routes require either a configured local
+  `XGROWTH_API_TOKEN` or a signed Supabase AAL2 session for the configured
+  owner. Missing authentication configuration fails closed; `GET /health`
+  remains available for connection diagnostics.
   The body cap, 15 s read timeout, and 1 MB header-flood guard bound
   connection handling; the engine contains no `unsafe` Rust.
 - **Data boundaries:** Supabase access is anon-key + user JWT with
@@ -59,11 +61,10 @@ engine is unaffected (single static binary, `cargo build --release`).
 
 ## Accepted residual risks (read before exposing anything)
 
-1. **Engine on a LAN without a token is open to that LAN.** Default is
-   loopback now; if you bind `0.0.0.0`, set `XGROWTH_API_TOKEN` and put
-   HTTPS in front for any non-home-network access. The app sends the
-   token from Settings → Engine access token (Phase 9A; device-only,
-   never synced/backed up) — see `docs/REMOTE_ENGINE.md`.
+1. **Engine requests depend on local configuration.** Keep the default
+   loopback bind. Public binds require Supabase URL and owner ID, the
+   engine token, exact CORS origin, and HTTPS certificate/key files. See
+   `docs/REMOTE_ENGINE.md` and `docs/PRODUCTION_LAUNCH.md`.
 2. **The local device gate is a convenience lock, not encryption.**
    It stores a salted SHA-256 hash in localStorage to keep casual
    browsers out of demo mode. Anyone with access to your unlocked
@@ -83,9 +84,8 @@ engine is unaffected (single static binary, `cargo build --release`).
 
 ## Operator checklist
 
-- Run the engine on loopback, or: `--host 0.0.0.0` **plus**
-  `XGROWTH_API_TOKEN` **plus** HTTPS in front — never plain-HTTP
-  across the internet.
+- Run the engine on loopback, or configure Supabase owner auth, the
+  engine token, exact CORS origin, and HTTPS before using `--host 0.0.0.0`.
 - Keep API tokens in env vars / GitHub secrets / Supabase only.
   Rotate the X bearer token immediately if it was ever pasted anywhere.
 - Before each release: `npm audit` (expect **0**), `npm test`,

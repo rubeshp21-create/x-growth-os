@@ -42,9 +42,11 @@ RUN OPTIONS:
 
 SERVE OPTIONS:
   --host ADDR     Bind address (default 127.0.0.1 — loopback only;
-                         0.0.0.0 exposes the engine to your network: set XGROWTH_API_TOKEN first)
+                         public binds require HTTPS and Supabase owner auth)
   --port N        Bind port (default 8000, env PORT)
-  Env: XGROWTH_API_TOKEN (required for non-loopback auth),
+  Env: SUPABASE_URL + SUPABASE_OWNER_ID (required for public production auth),
+       SUPABASE_JWT_SECRET (legacy HS256 only; otherwise Supabase JWKS),
+       XGROWTH_API_TOKEN (optional local legacy-token auth),
        CORS_ORIGIN (exact browser origin),
        XGROWTH_TLS_CERT and XGROWTH_TLS_KEY (required for non-loopback HTTPS),
        XGROWTH_RUNS_FILE (append completed runs as JSONL).
@@ -365,6 +367,10 @@ fn cmd_serve(args: &[String]) -> ExitCode {
     let cors = resolve_cors_origin(configured_cors.clone());
     let cert_path = std::env::var("XGROWTH_TLS_CERT").ok();
     let key_path = std::env::var("XGROWTH_TLS_KEY").ok();
+    if !is_loopback_host(&host) && !matches!(server::supabase_auth_config(), Ok(Some(_))) {
+        eprintln!("refusing to bind {host} without valid SUPABASE_URL and SUPABASE_OWNER_ID configuration");
+        return ExitCode::from(1);
+    }
     if let Err(msg) = validate_public_tls(
         &host,
         token.as_deref(),

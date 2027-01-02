@@ -468,7 +468,7 @@ export const useStore = create<State>()(
       refreshAgentRegistry: async () => {
         const settings = get().settings;
         if (settings.useRustEngine === false) return;
-        const remote = await fetchAgentRegistry(settings.backendUrl, settings.engineToken).catch(() => null);
+        const remote = await fetchAgentRegistry(settings.backendUrl, settings.engineToken, supabaseAccessToken(get())).catch(() => null);
         if (remote) set({ agentRegistry: remote });
       },
       runAgentWorkflow: async (mode, target) => {

@@ -179,7 +179,11 @@ export function Integrations() {
   const [integ, setInteg] = useState<IntegrationsStatus | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const refreshApis = async () => {
-    const [i, u] = await Promise.all([fetchIntegrations(settings.backendUrl, settings.engineToken), fetchUsage(settings.backendUrl, settings.engineToken)]);
+    const accessToken = session?.mode === "supabase" ? session.accessToken : undefined;
+    const [i, u] = await Promise.all([
+      fetchIntegrations(settings.backendUrl, settings.engineToken, accessToken),
+      fetchUsage(settings.backendUrl, settings.engineToken, accessToken),
+    ]);
     setInteg(i); setUsage(u);
   };
   useEffect(() => { void refreshApis(); }, []);

@@ -14,11 +14,11 @@ import { engineAuthHeaders } from "./engineAuth";
 
 const trimSlash = (u: string) => u.replace(/\/$/, "");
 
-export async function fetchAgentRegistry(backendUrl: string, token?: string, timeoutMs = 2500): Promise<AgentDef[] | null> {
+export async function fetchAgentRegistry(backendUrl: string, token?: string, supabaseAccessToken?: string, timeoutMs = 2500): Promise<AgentDef[] | null> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(`${trimSlash(backendUrl)}/agents`, { headers: engineAuthHeaders(token), signal: ctrl.signal });
+    const res = await fetch(`${trimSlash(backendUrl)}/agents`, { headers: engineAuthHeaders(token, supabaseAccessToken), signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) return null;
     const j = await res.json();
@@ -144,11 +144,11 @@ export interface IntegrationsStatus {
   note?: string;
 }
 
-async function fetchJson<T>(backendUrl: string, path: string, token?: string, timeoutMs = 3000): Promise<T | null> {
+async function fetchJson<T>(backendUrl: string, path: string, token?: string, supabaseAccessToken?: string, timeoutMs = 3000): Promise<T | null> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(`${trimSlash(backendUrl)}${path}`, { headers: engineAuthHeaders(token), signal: ctrl.signal });
+    const res = await fetch(`${trimSlash(backendUrl)}${path}`, { headers: engineAuthHeaders(token, supabaseAccessToken), signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) return null;
     return (await res.json()) as T;
@@ -157,5 +157,5 @@ async function fetchJson<T>(backendUrl: string, path: string, token?: string, ti
   }
 }
 
-export const fetchUsage = (backendUrl: string, token?: string) => fetchJson<UsageSummary>(backendUrl, "/usage", token);
-export const fetchIntegrations = (backendUrl: string, token?: string) => fetchJson<IntegrationsStatus>(backendUrl, "/integrations", token);
+export const fetchUsage = (backendUrl: string, token?: string, supabaseAccessToken?: string) => fetchJson<UsageSummary>(backendUrl, "/usage", token, supabaseAccessToken);
+export const fetchIntegrations = (backendUrl: string, token?: string, supabaseAccessToken?: string) => fetchJson<IntegrationsStatus>(backendUrl, "/integrations", token, supabaseAccessToken);
