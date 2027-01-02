@@ -22,9 +22,9 @@
 //!   POST /approvals/decide  -> { id, decision: approve|reject } (owner action;
 //!                              approving never sends anything automatically)
 //!
-//! Auth: if `XGROWTH_API_TOKEN` is set, every route except `/health` requires
-//! header `X-Growth-OS-Token: <value>`. Local personal mode needs no token;
-//! non-loopback binds require one. The listener also caps the process at 600
+//! Auth: protected routes require a Supabase AAL2 owner session when Supabase
+//! is configured, or a configured engine token for local legacy operation.
+//! Missing authentication configuration fails closed. The listener caps at 600
 //! requests per rolling minute; this is an abuse guard, not a DDoS firewall.
 
 use std::collections::VecDeque;
@@ -373,25 +373,47 @@ struct SupabaseClaims {
     aal: Option<String>,
 }
 
-/// Verifies a Supabase access token and its signed AAL claim. This is used
-/// when SUPABASE_URL is configured; legacy loopback deployments retain their
-/// existing engine-token behavior when it is not configured.
-fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
-    let supabase_url = std::env::var("SUPABASE_URL").unwrap_or_default().trim().trim_end_matches('/').to_string();
-    if supabase_url.is_empty() {
-        return Ok(());
+#[derive(Debug, Clone)]
+pub struct SupabaseAuthConfig {
+    url: String,
+    owner_id: String,
+    jwt_secret: String,
+}
+
+pub fn supabase_auth_config() -> Result<Option<SupabaseAuthConfig>, ()> {
+    parse_supabase_auth_config(
+        &std::env::var("SUPABASE_URL").unwrap_or_default(),
+        &std::env::var("SUPABASE_OWNER_ID").unwrap_or_default(),
+        &std::env::var("SUPABASE_JWT_SECRET").unwrap_or_default(),
+    )
+}
+
+fn parse_supabase_auth_config(url: &str, owner_id: &str, jwt_secret: &str) -> Result<Option<SupabaseAuthConfig>, ()> {
+    let url = url.trim().trim_end_matches('/').to_string();
+    let owner_id = owner_id.trim().to_string();
+    let jwt_secret = jwt_secret.trim().to_string();
+    if url.is_empty() && owner_id.is_empty() {
+        return Ok(None);
     }
+    if url.is_empty() || owner_id.is_empty() || !url.starts_with("https://") {
+        return Err(());
+    }
+    Ok(Some(SupabaseAuthConfig { url, owner_id, jwt_secret }))
+}
+
+/// Verifies a Supabase access token, its issuer/audience/expiry, AAL and owner.
+fn verify_supabase_aal2(req: &Request, config: &SupabaseAuthConfig) -> Result<(), (u16, &'static str)> {
     let token = req.header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")))
-        .map(str::trim)
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.trim())
         .filter(|value| !value.is_empty())
         .ok_or((401, "Supabase bearer token required."))?;
 
-    let secret = std::env::var("SUPABASE_JWT_SECRET").unwrap_or_default();
-    let (key, algorithm) = if !secret.is_empty() {
-        (DecodingKey::from_secret(secret.as_bytes()), Algorithm::HS256)
+    let (key, algorithm) = if !config.jwt_secret.is_empty() {
+        (DecodingKey::from_secret(config.jwt_secret.as_bytes()), Algorithm::HS256)
     } else {
-        let jwks_url = format!("{supabase_url}/auth/v1/.well-known/jwks.json");
+        let jwks_url = format!("{}/auth/v1/.well-known/jwks.json", config.url);
         let response = minreq::get(jwks_url).send()
             .map_err(|_| (401, "Could not verify Supabase session."))?;
         if response.status_code != 200 {
@@ -400,6 +422,9 @@ fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
         let jwks: JwkSet = serde_json::from_slice(response.as_bytes())
             .map_err(|_| (401, "Could not verify Supabase session."))?;
         let header = decode_header(token).map_err(|_| (401, "Invalid Supabase session."))?;
+        if !matches!(header.alg, Algorithm::ES256 | Algorithm::RS256) {
+            return Err((401, "Invalid Supabase session."));
+        }
         let kid = header.kid.ok_or((401, "Invalid Supabase session."))?;
         let jwk = jwks.find(&kid).ok_or((401, "Invalid Supabase session."))?;
         let key = DecodingKey::from_jwk(jwk).map_err(|_| (401, "Could not verify Supabase session."))?;
@@ -408,6 +433,8 @@ fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
 
     let mut validation = Validation::new(algorithm);
     validation.set_audience(&["authenticated"]);
+    let issuer = format!("{}/auth/v1", config.url);
+    validation.set_issuer(&[issuer.as_str()]);
     let claims = decode::<SupabaseClaims>(token, &key, &validation)
         .map_err(|error| match error.kind() {
             jsonwebtoken::errors::ErrorKind::ExpiredSignature => (401, "Session expired."),
@@ -418,8 +445,7 @@ fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
     if claims.aal.as_deref() != Some("aal2") {
         return Err((403, "AAL2 MFA verification required."));
     }
-    let owner_id = std::env::var("SUPABASE_OWNER_ID").unwrap_or_default();
-    if !owner_id.is_empty() && claims.sub.as_deref() != Some(owner_id.as_str()) {
+    if claims.sub.as_deref() != Some(config.owner_id.as_str()) {
         return Err((403, "Owner-only access denied."));
     }
     if claims.sub.is_none() {
@@ -430,7 +456,7 @@ fn verify_supabase_aal2(req: &Request) -> Result<(), (u16, &'static str)> {
 
 fn authorized(req: &Request, state: &EngineState) -> bool {
     match &state.token {
-        None => true,
+        None => false,
         Some(t) => {
             let given = req.header("x-growth-os-token").unwrap_or("");
             // Constant-time comparison (lengths may leak; contents must not).
@@ -474,15 +500,28 @@ fn handle_connection(mut stream: &mut EngineStream, state: &Arc<EngineState>) ->
     }
 
     if !(method == "GET" && path == "/health") {
-        if !std::env::var("SUPABASE_URL").unwrap_or_default().trim().is_empty() {
-            if let Err((code, detail)) = verify_supabase_aal2(&req) {
+        match supabase_auth_config() {
+            Err(()) => return json_response(&mut stream, state, 503, "Service Unavailable", &json!({
+                "detail": "Supabase URL and owner ID must be configured together for Supabase authentication."
+            })),
+            Ok(Some(config)) => {
+                if let Err((code, detail)) = verify_supabase_aal2(&req, &config) {
                 let reason = if code == 403 { "Forbidden" } else { "Unauthorized" };
                 return json_response(&mut stream, state, code, reason, &json!({ "detail": detail }));
+                }
             }
-        } else if !authorized(&req, state) {
-            return json_response(&mut stream, state, 401, "Unauthorized", &json!({
-                "detail": "Missing or invalid X-Growth-OS-Token header."
-            }));
+            Ok(None) => {
+                if state.token.is_none() {
+                    return json_response(&mut stream, state, 503, "Service Unavailable", &json!({
+                        "detail": "Configure Supabase authentication or XGROWTH_API_TOKEN before serving protected routes."
+                    }));
+                }
+                if !authorized(&req, state) {
+                    return json_response(&mut stream, state, 401, "Unauthorized", &json!({
+                        "detail": "Missing or invalid X-Growth-OS-Token header."
+                    }));
+                }
+            }
         }
     }
 
@@ -1048,6 +1087,72 @@ mod backup_tests {
 #[cfg(test)]
 mod request_tests {
     use super::*;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+
+    #[derive(serde::Serialize)]
+    struct TestClaims {
+        sub: String,
+        aal: String,
+        aud: String,
+        iss: String,
+        exp: usize,
+    }
+
+    fn signed_test_token(secret: &str, owner: &str, aal: &str, aud: &str, iss: &str, exp: usize) -> String {
+        encode(
+            &Header::new(Algorithm::HS256),
+            &TestClaims { sub: owner.into(), aal: aal.into(), aud: aud.into(), iss: iss.into(), exp },
+            &EncodingKey::from_secret(secret.as_bytes()),
+        ).unwrap()
+    }
+
+    fn auth_request(token: Option<&str>) -> Request {
+        Request {
+            method: "GET".into(),
+            path: "/runs".into(),
+            query: None,
+            headers: token.map(|value| vec![("Authorization".into(), format!("Bearer {value}"))]).unwrap_or_default(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn missing_supabase_production_configuration_is_rejected() {
+        assert!(parse_supabase_auth_config("", "", "").is_ok_and(|config| config.is_none()));
+        assert!(parse_supabase_auth_config("https://project.supabase.co", "", "secret").is_err());
+        assert!(parse_supabase_auth_config("http://project.supabase.co", "owner", "secret").is_err());
+    }
+
+    #[test]
+    fn supabase_auth_requires_signed_aal2_owner_and_valid_registered_claims() {
+        let secret = "unit-test-secret-with-sufficient-entropy";
+        let config = SupabaseAuthConfig {
+            url: "https://project.supabase.co".into(),
+            owner_id: "owner-1".into(),
+            jwt_secret: secret.into(),
+        };
+        let issuer = "https://project.supabase.co/auth/v1";
+        let future = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as usize + 300;
+        let valid = signed_test_token(secret, "owner-1", "aal2", "authenticated", issuer, future);
+        assert!(verify_supabase_aal2(&auth_request(Some(&valid)), &config).is_ok());
+        let mut uppercase_scheme = auth_request(Some(&valid));
+        uppercase_scheme.headers[0].1 = format!("BEARER {valid}");
+        assert!(verify_supabase_aal2(&uppercase_scheme, &config).is_ok());
+        assert_eq!(verify_supabase_aal2(&auth_request(None), &config).unwrap_err().0, 401);
+
+        let aal1 = signed_test_token(secret, "owner-1", "aal1", "authenticated", issuer, future);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&aal1)), &config).unwrap_err().0, 403);
+        let expired = signed_test_token(secret, "owner-1", "aal2", "authenticated", issuer, future - 600);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&expired)), &config).unwrap_err().0, 401);
+        let wrong_owner = signed_test_token(secret, "other", "aal2", "authenticated", issuer, future);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&wrong_owner)), &config).unwrap_err().0, 403);
+        let wrong_aud = signed_test_token(secret, "owner-1", "aal2", "other", issuer, future);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&wrong_aud)), &config).unwrap_err().0, 401);
+        let wrong_issuer = signed_test_token(secret, "owner-1", "aal2", "authenticated", "https://attacker.example/auth/v1", future);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&wrong_issuer)), &config).unwrap_err().0, 401);
+        let bad_signature = signed_test_token("different-secret", "owner-1", "aal2", "authenticated", issuer, future);
+        assert_eq!(verify_supabase_aal2(&auth_request(Some(&bad_signature)), &config).unwrap_err().0, 401);
+    }
 
     fn loopback_pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

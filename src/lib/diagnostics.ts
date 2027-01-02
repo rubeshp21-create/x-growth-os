@@ -72,6 +72,7 @@ export async function runDiagnostics(
   const timeoutMs = opts.timeoutMs ?? 4000;
   const backend = (settings.backendUrl ?? "").trim();
   const token = settings.engineToken?.trim() ?? "";
+  const accessToken = opts.accessToken;
   const rows: DiagRow[] = [];
 
   // ---- Engine health -------------------------------------------------
@@ -98,15 +99,15 @@ export async function runDiagnostics(
   // ---- Engine token auth ---------------------------------------------
   if (!engineUp) {
     rows.push({ id: "engine-auth", label: "Engine token auth", status: "skipped", detail: "Engine unreachable — skipped" });
-  } else if (!token) {
-    rows.push({ id: "engine-auth", label: "Engine token auth", status: "skipped", detail: "No engine token set in Settings (check skipped)" });
+  } else if (!token && !accessToken) {
+    rows.push({ id: "engine-auth", label: "Engine auth", status: "skipped", detail: "No engine token or Supabase session available" });
   } else {
     try {
-      const r = await timedGet(fetchImpl, `${trimSlash(backend)}/agents`, engineAuthHeaders(token), timeoutMs);
+      const r = await timedGet(fetchImpl, `${trimSlash(backend)}/agents`, engineAuthHeaders(token, accessToken), timeoutMs);
       if (r.status === 200) {
-        rows.push({ id: "engine-auth", label: "Engine token auth", status: "ok", detail: "Token accepted by engine", ms: r.ms });
+        rows.push({ id: "engine-auth", label: "Engine auth", status: "ok", detail: "Authentication accepted by engine", ms: r.ms });
       } else if (r.status === 401) {
-        rows.push({ id: "engine-auth", label: "Engine token auth", status: "fail", detail: "Token rejected (401) — must match XGROWTH_API_TOKEN on the engine", ms: r.ms });
+        rows.push({ id: "engine-auth", label: "Engine auth", status: "fail", detail: "Session or token rejected (401)", ms: r.ms });
       } else {
         rows.push({ id: "engine-auth", label: "Engine token auth", status: "fail", detail: `Unexpected HTTP ${r.status}`, ms: r.ms });
       }
@@ -127,7 +128,7 @@ export async function runDiagnostics(
     let integ: Record<string, unknown> | null = null;
     let integError = "";
     try {
-      const r = await timedGet(fetchImpl, `${trimSlash(backend)}/integrations`, engineAuthHeaders(token), timeoutMs);
+      const r = await timedGet(fetchImpl, `${trimSlash(backend)}/integrations`, engineAuthHeaders(token, accessToken), timeoutMs);
       if (r.status === 200 && isRecord(r.json)) integ = r.json;
       else integError = `integrations endpoint HTTP ${r.status}`;
     } catch {

@@ -107,8 +107,9 @@ def is_loopback_host(host: str) -> bool:
 def verify_supabase_aal2(request: Request) -> None:
     """Verify a Supabase access token and its signed AAL claim server-side."""
     supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
-    if not supabase_url:
-        return
+    owner_id = os.environ.get("SUPABASE_OWNER_ID", "").strip()
+    if not supabase_url or not owner_id:
+        raise HTTPException(status_code=503, detail="Supabase URL and owner ID must be configured.")
     authorization = request.headers.get("authorization", "")
     if not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Supabase bearer token required.")
@@ -117,23 +118,28 @@ def verify_supabase_aal2(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Supabase bearer token required.")
     try:
         jwt_secret = os.environ.get("SUPABASE_JWT_SECRET", "").strip()
+        issuer = f"{supabase_url}/auth/v1"
         if jwt_secret:
             claims = jwt.decode(
                 token,
                 jwt_secret,
                 algorithms=["HS256"],
                 audience="authenticated",
-                options={"verify_exp": True},
+                issuer=issuer,
+                options={"require": ["exp", "sub", "aud", "iss", "aal"]},
             )
         else:
             jwks_client = jwt.PyJWKClient(f"{supabase_url}/auth/v1/.well-known/jwks.json")
             signing_key = jwks_client.get_signing_key_from_jwt(token)
+            if signing_key.algorithm_name not in {"ES256", "RS256"}:
+                raise jwt.InvalidTokenError("Unsupported signing key type.")
             claims = jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=["ES256", "RS256"],
                 audience="authenticated",
-                options={"verify_exp": True},
+                issuer=issuer,
+                options={"require": ["exp", "sub", "aud", "iss", "aal"]},
             )
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Session expired.")
@@ -144,9 +150,8 @@ def verify_supabase_aal2(request: Request) -> None:
 
     if claims.get("aal") != "aal2":
         raise HTTPException(status_code=403, detail="AAL2 MFA verification required.")
-    owner_id = os.environ.get("SUPABASE_OWNER_ID", "").strip()
     subject = claims.get("sub")
-    if owner_id and subject != owner_id:
+    if subject != owner_id:
         raise HTTPException(status_code=403, detail="Owner-only access denied.")
     if not subject:
         raise HTTPException(status_code=401, detail="Supabase session has no user identity.")
@@ -172,6 +177,13 @@ class JSONResponseLike:
         self._r = JSONResponse(status_code=status, content=body)
     async def __call__(self, scope, receive, send):  # pragma: no cover
         await self._r(scope, receive, send)
+
+def require_auth(
+    request: Request,
+):
+    """Require a signed Supabase AAL2 session for protected API routes."""
+    verify_supabase_aal2(request)
+
 
 def require_token(request: Request, x_growth_os_token: str | None = Header(default=None)) -> None:
     """If XGROWTH_API_TOKEN is set, every non-health request must present it.
@@ -283,49 +295,49 @@ def adapter():
 @app.get("/")
 def root() -> dict[str, Any]:
     return {"app": "X GROWTH OS", "version": APP_VERSION, "data_source": DATA_SOURCE,
-            "auth_required": bool(API_TOKEN), "docs": "/docs"}
+            "auth_required": True, "docs": "/docs"}
 
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {"status": "ok", "version": APP_VERSION, "data_source": DATA_SOURCE,
             "x_api_configured": bool(os.environ.get("X_BEARER_TOKEN")), "time": now_iso()}
 
-@app.get("/trends", dependencies=[Depends(require_token)])
+@app.get("/trends", dependencies=[Depends(require_auth)])
 def trends() -> dict[str, Any]:
     return {"source": adapter().name, "provenance": "DEMO DATA" if DATA_SOURCE == "demo" else "VERIFIED DATA",
             "items": adapter().trends()}
 
-@app.get("/account/metrics", dependencies=[Depends(require_token)])
+@app.get("/account/metrics", dependencies=[Depends(require_auth)])
 def account_metrics() -> dict[str, Any]:
     return adapter().account_metrics()
 
-@app.post("/runs", dependencies=[Depends(require_token)])
+@app.post("/runs", dependencies=[Depends(require_auth)])
 def create_run(body: RunIn) -> dict[str, Any]:
     run = {"id": f"run-{uuid.uuid4().hex[:8]}", "created_at": now_iso(), **body.model_dump()}
     put("runs", run["id"], run)
     return run
 
-@app.get("/runs", dependencies=[Depends(require_token)])
+@app.get("/runs", dependencies=[Depends(require_auth)])
 def list_runs() -> list[Any]:
     return get_all("runs")
 
-@app.delete("/runs/{run_id}", dependencies=[Depends(require_token)])
+@app.delete("/runs/{run_id}", dependencies=[Depends(require_auth)])
 def delete_run(run_id: str) -> dict[str, Any]:
     if not delete_row("runs", run_id):
         raise HTTPException(404, "Run not found.")
     return {"deleted": run_id}
 
-@app.post("/drafts", dependencies=[Depends(require_token)])
+@app.post("/drafts", dependencies=[Depends(require_auth)])
 def create_draft(body: DraftIn) -> dict[str, Any]:
     d = {"id": f"draft-{uuid.uuid4().hex[:8]}", "created_at": now_iso(), **body.model_dump()}
     put("drafts", d["id"], d)
     return d
 
-@app.get("/drafts", dependencies=[Depends(require_token)])
+@app.get("/drafts", dependencies=[Depends(require_auth)])
 def list_drafts() -> list[Any]:
     return get_all("drafts")
 
-@app.post("/competitors", dependencies=[Depends(require_token)])
+@app.post("/competitors", dependencies=[Depends(require_auth)])
 def create_competitor(body: CompetitorIn) -> dict[str, Any]:
     handle = body.handle if body.handle.startswith("@") else "@" + body.handle.lstrip("@")
     c = {"id": f"comp-{uuid.uuid4().hex[:8]}", "handle": handle,
@@ -334,11 +346,11 @@ def create_competitor(body: CompetitorIn) -> dict[str, Any]:
     put("competitors", c["id"], c)
     return c
 
-@app.get("/competitors", dependencies=[Depends(require_token)])
+@app.get("/competitors", dependencies=[Depends(require_auth)])
 def list_competitors() -> list[Any]:
     return get_all("competitors")
 
-@app.get("/export", dependencies=[Depends(require_token)])
+@app.get("/export", dependencies=[Depends(require_auth)])
 def export_all() -> dict[str, Any]:
     """Full backup. Contains NO credentials by construction."""
     return {"exported_at": now_iso(), "version": APP_VERSION,

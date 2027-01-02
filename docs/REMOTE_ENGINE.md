@@ -1,21 +1,22 @@
 # Remote engine access — LAN / HTTPS setup
 
-By default the Rust engine binds **127.0.0.1** (loopback) and needs no
-token — that's the right setup for the normal single-PC use. This guide
-covers the optional next step: reaching the engine from your phone
-(Apache/APK or another browser) or exposing it on your home network.
+By default the Rust engine binds **127.0.0.1** (loopback). Protected routes
+still require either a configured engine token or Supabase owner AAL2 auth.
+This guide covers reaching the engine from another device or exposing it on
+your home network.
 
 ## How the token works
 
-- Engine side: set env var `XGROWTH_API_TOKEN` to a long random value.
-  Every route except `GET /health` then requires header
-  `X-Growth-OS-Token: <value>` (401 otherwise). Comparison is
-  constant-time; the token is never logged.
+- Engine side: `XGROWTH_API_TOKEN` enables local legacy token authentication.
+  If `SUPABASE_URL` and `SUPABASE_OWNER_ID` are configured, protected routes
+  instead require a signed Supabase AAL2 owner access token. Missing auth
+  configuration fails closed; `GET /health` remains public for diagnostics.
 - App side: Settings → **Engine access token** (Phase 9A). The token is
   a **device-only** setting: it is stripped from backups and never
   synced to Supabase. Type it on each device that talks to a
   token-guarded engine.
-- Unset/empty on either side = no token checks (loopback personal mode).
+- A public bind also requires Supabase URL and owner ID, even when the engine
+  token is configured.
 
 The loopback server defaults to allowing browser requests only from
 `http://localhost:5173`. Requests with an `Origin` header must match
@@ -38,6 +39,8 @@ or bash: `openssl rand -base64 32`. Treat it like a password.
    - PowerShell:
      ```powershell
      $env:XGROWTH_API_TOKEN = "<your-token>"
+     $env:SUPABASE_URL = "https://<project>.supabase.co"
+     $env:SUPABASE_OWNER_ID = "<owner auth.users UUID>"
      $env:CORS_ORIGIN = "https://app.example.com"
      $env:XGROWTH_TLS_CERT = "C:\secure\fullchain.pem"
      $env:XGROWTH_TLS_KEY = "C:\secure\private-key.pem"
@@ -45,11 +48,13 @@ or bash: `openssl rand -base64 32`. Treat it like a password.
      ```
    - bash:
      ```bash
-     XGROWTH_API_TOKEN=<your-token> CORS_ORIGIN=https://app.example.com \
+     XGROWTH_API_TOKEN=<your-token> SUPABASE_URL=https://<project>.supabase.co \
+       SUPABASE_OWNER_ID=<owner-uuid> CORS_ORIGIN=https://app.example.com \
        XGROWTH_TLS_CERT=/secure/fullchain.pem XGROWTH_TLS_KEY=/secure/private-key.pem \
        ./engine/target/release/x-growth-os-engine serve --host 0.0.0.0 --port 8443
      ```
-   Missing/invalid cert/key files, wildcard CORS, or missing token refuse startup.
+   Missing/invalid cert/key files, wildcard CORS, token, or Supabase owner
+   configuration refuse startup.
 3. Windows Firewall only allow Private networks for trusted LAN use.
 4. In the app: Settings → Backend URL = `https://<trusted-hostname>:8443`,
    Engine access token = your token. Plaintext `http://` public bindings are not supported.

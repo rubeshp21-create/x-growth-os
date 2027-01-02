@@ -38,7 +38,7 @@ For legacy reverse-proxy deployments, set `XGROWTH_PROXY_MODE=1`, configure `XGR
 | `XGROWTH_DAILY_SPEND_USD` | Optional | Paid-provider daily spend ceiling |
 | `XGROWTH_MONTHLY_SPEND_USD` | Optional | Paid-provider monthly spend ceiling |
 
-The public Rust process refuses plaintext public startup. It requires `XGROWTH_API_TOKEN`, exact non-wildcard `CORS_ORIGIN`, `XGROWTH_TLS_CERT`, and `XGROWTH_TLS_KEY`; certificate/key parsing and certificate/private-key pairing are validated before the listener starts.
+The public Rust process refuses plaintext public startup. It requires `SUPABASE_URL`, `SUPABASE_OWNER_ID`, `XGROWTH_API_TOKEN`, exact non-wildcard `CORS_ORIGIN`, `XGROWTH_TLS_CERT`, and `XGROWTH_TLS_KEY`; certificate/key parsing and certificate/private-key pairing are validated before the listener starts. Protected routes verify the Supabase JWT signature, issuer, audience, expiry, AAL2 claim, and owner subject.
 
 ### Supabase
 
