@@ -12,17 +12,78 @@ export interface SupabaseConfig {
   anonKey: string;
 }
 
-export function supabaseConfig(settings: Pick<AppSettings, "supabaseUrl" | "supabaseAnonKey">): SupabaseConfig | null {
+const SUPABASE_SESSION_STORAGE_KEY = "x-growth-os-supabase-session-v1";
+
+function isLocalDevelopmentHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1") return true;
+  return /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+export function supabaseConfigError(settings: Pick<AppSettings, "supabaseUrl" | "supabaseAnonKey">): string | null {
   const url = (settings.supabaseUrl || "").trim().replace(/\/+$/, "");
   const anonKey = (settings.supabaseAnonKey || "").trim();
-  if (!url || !anonKey) return null;
+  if (!url || !anonKey) return "Supabase is not configured. Set a Project URL and publishable anon key.";
   try {
     const u = new URL(url);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    if (u.username || u.password) return "Invalid Supabase URL: credentials are not allowed.";
+    if (u.search || u.hash) return "Invalid Supabase URL: query strings and fragments are not allowed.";
+    if (u.pathname !== "" && u.pathname !== "/") return "Invalid Supabase URL: use the project origin only.";
+    if (u.protocol === "https:") return null;
+    if (u.protocol === "http:" && isLocalDevelopmentHostname(u.hostname)) return null;
+    if (u.protocol === "http:") return "Insecure Supabase URL rejected. Remote projects must use HTTPS; HTTP is only allowed for localhost or loopback development.";
+    return "Invalid Supabase URL: only HTTPS is accepted for remote projects.";
+  } catch {
+    return "Invalid Supabase URL.";
+  }
+}
+
+export function supabaseConfig(settings: Pick<AppSettings, "supabaseUrl" | "supabaseAnonKey">): SupabaseConfig | null {
+  if (supabaseConfigError(settings)) return null;
+  const url = (settings.supabaseUrl || "").trim().replace(/\/+$/, "");
+  const anonKey = (settings.supabaseAnonKey || "").trim();
+  return { url, anonKey };
+}
+
+export function persistSupabaseSession(session: AuthSession): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    sessionStorage.setItem(SUPABASE_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // The app can continue in memory; browser storage may be unavailable.
+  }
+}
+
+export function loadPersistedSupabaseSession(): AuthSession | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(SUPABASE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const session = JSON.parse(raw) as Partial<AuthSession>;
+    if (
+      session.mode !== "supabase"
+      || typeof session.username !== "string"
+      || typeof session.accessToken !== "string"
+      || !session.accessToken
+      || typeof session.expiresAt !== "number"
+      || !Number.isFinite(session.expiresAt)
+      || (session.refreshToken !== undefined && typeof session.refreshToken !== "string")
+      || (session.userId !== undefined && typeof session.userId !== "string")
+    ) return null;
+    return session as AuthSession;
   } catch {
     return null;
   }
-  return { url, anonKey };
+}
+
+export function clearPersistedSupabaseSession(): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    sessionStorage.removeItem(SUPABASE_SESSION_STORAGE_KEY);
+  } catch {
+    // The in-memory session is cleared separately.
+  }
 }
 
 interface TokenResponse {
@@ -92,12 +153,17 @@ export async function refreshSession(cfg: SupabaseConfig, session: AuthSession):
   return toSession(cfg, "supabase", session.username, t);
 }
 
-export async function signOutRemote(cfg: SupabaseConfig, accessToken?: string): Promise<void> {
-  if (!accessToken) return;
-  await fetch(`${cfg.url}/auth/v1/logout`, {
-    method: "POST",
-    headers: { apikey: cfg.anonKey, Authorization: `Bearer ${accessToken}` },
-  }).catch(() => undefined);
+export async function signOutRemote(cfg: SupabaseConfig, accessToken?: string): Promise<boolean> {
+  if (!accessToken) return false;
+  try {
+    const res = await fetch(`${cfg.url}/auth/v1/logout`, {
+      method: "POST",
+      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${accessToken}` },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 /** Lightweight reachability + key check: GET the OpenAPI root of PostgREST. */

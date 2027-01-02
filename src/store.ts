@@ -5,7 +5,7 @@ import { DEMO_COMPETITORS, DEMO_TRENDS, PIPELINE_STAGES } from "./data/demo";
 import { generateDrafts, uid } from "./lib/engine";
 import { cancelRustRun, checkRustEngine, runPipelineViaRust } from "./lib/rustEngine";
 import { validateBackup } from "./lib/backup";
-import { hashLocalPassword, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
+import { clearPersistedSupabaseSession, hashLocalPassword, loadPersistedSupabaseSession, persistSupabaseSession, randomSalt, refreshSession, sessionValid, signInWithPassword, signOutRemote, supabaseConfig } from "./lib/supabase";
 import { syncAll, type SyncResult } from "./lib/sync";
 import { AGENTS } from "./agents/registry";
 import { runAgentsLocal, type AgentControl } from "./lib/agentRunner";
@@ -91,6 +91,18 @@ let rustAbort: AbortController | null = null;
 let agentAbort: AbortController | null = null;
 let agentControl: AgentControl | null = null;
 
+export function sanitizePersistedStoreState(state: Partial<State>): Partial<State> {
+  const sanitized = { ...state };
+  if (sanitized.settings) {
+    const settings = { ...sanitized.settings };
+    delete settings.engineToken;
+    sanitized.settings = settings;
+  }
+  sanitized.session = null;
+  sanitized.syncStatus = "idle";
+  return sanitized;
+}
+
 export const useStore = create<State>()(
   persist(
     (set, get) => ({
@@ -166,6 +178,7 @@ export const useStore = create<State>()(
           if (cfg) {
             const session = await signInWithPassword(cfg, settings, username, password);
             set({ session, entered: true, syncStatus: "idle" });
+            persistSupabaseSession(session);
             get().pushActivity(`Signed in as ${session.username} (Supabase Auth).`, "success");
             void get().syncNow(); // pull the shared database (Phase 5)
             return { ok: true };
@@ -189,25 +202,33 @@ export const useStore = create<State>()(
       signOut: async () => {
         const s = get();
         const cfg = supabaseConfig(s.settings);
-        if (s.session?.mode === "supabase" && cfg) await signOutRemote(cfg, s.session.accessToken).catch(() => undefined);
+        const remoteToken = s.session?.mode === "supabase" ? s.session.accessToken : undefined;
+        clearPersistedSupabaseSession();
         set({ session: null, entered: false, syncStatus: "idle" });
-        s.pushActivity("Signed out. Session cleared.", "info");
+        const revoked = cfg && remoteToken ? await signOutRemote(cfg, remoteToken) : true;
+        s.pushActivity(revoked ? "Signed out. Local and remote sessions cleared." : "Signed out locally. Remote session revocation could not be confirmed; sign in again and retry logout when connected.", revoked ? "info" : "alert");
       },
       ensureSession: async () => {
-        const s = get().session;
+        const s = get().session || loadPersistedSupabaseSession();
         if (!s) return false;
-        if (sessionValid(s)) return true;
+        if (sessionValid(s)) {
+          set({ session: s });
+          persistSupabaseSession(s);
+          return true;
+        }
         if (s.mode === "supabase") {
           const cfg = supabaseConfig(get().settings);
           if (cfg && s.refreshToken) {
             try {
               const ns = await refreshSession(cfg, s);
               set({ session: ns });
+              persistSupabaseSession(ns);
               return true;
             } catch { /* fall through: return to lock screen */ }
           }
         }
         set({ session: null });
+        clearPersistedSupabaseSession();
         return false;
       },
       setLocalCredentials: async (username, password) => {
@@ -242,6 +263,7 @@ export const useStore = create<State>()(
           if (!sessionValid(session)) {
             session = await refreshSession(cfg, session);
             set({ session });
+            persistSupabaseSession(session);
           }
           const snapshot = { trends: get().trends, competitors: get().competitors, drafts: get().drafts, runs: get().runs, approvals: get().approvals, agentJobs: get().agentJobs, settings: get().settings };
           const { result, snapshot: merged } = await syncAll(s.settings, session, snapshot);
@@ -527,6 +549,38 @@ export const useStore = create<State>()(
         if (get().settings.autoSync) void get().syncNow();
       },
     }),
-    { name: "x-growth-os-v1", partialize: (s) => ({ trends: s.trends, competitors: s.competitors, drafts: s.drafts, runs: s.runs, activity: s.activity, settings: s.settings, lastSync: s.lastSync, session: s.session, syncStatus: s.syncStatus, approvals: s.approvals, agentJobs: s.agentJobs }) }
+    {
+      name: "x-growth-os-v1",
+      partialize: (s) => {
+        const settings = { ...s.settings };
+        delete settings.engineToken;
+        return {
+          trends: s.trends,
+          competitors: s.competitors,
+          drafts: s.drafts,
+          runs: s.runs,
+          activity: s.activity,
+          settings,
+          lastSync: s.lastSync,
+          approvals: s.approvals,
+          agentJobs: s.agentJobs,
+        };
+      },
+      merge: (persisted, current) => {
+        const persistedState = sanitizePersistedStoreState((persisted || {}) as Partial<State>);
+        const settings = persistedState.settings
+          ? { ...current.settings, ...persistedState.settings }
+          : current.settings;
+        delete settings.engineToken;
+        return {
+          ...current,
+          ...(persistedState as Partial<State>),
+          settings,
+          session: null,
+          entered: false,
+          syncStatus: "idle",
+        };
+      },
+    }
   )
 );

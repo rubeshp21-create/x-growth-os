@@ -7,7 +7,7 @@ import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv, scoreTrend } from "../lib/engine";
 import { approvalsToCsv, jobsToCsv, runReportMarkdown, runsToCsv, trendsToCsv } from "../lib/exports";
 import { buildBackup } from "../lib/backup";
-import { fetchSchemaVersion, supabaseConfig, testSupabaseConnection } from "../lib/supabase";
+import { fetchSchemaVersion, supabaseConfig, supabaseConfigError, testSupabaseConnection } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import { engineAuthHeaders } from "../lib/engineAuth";
 import { runDiagnostics, type DiagRow, type DiagStatus } from "../lib/diagnostics";
@@ -185,7 +185,10 @@ export function Integrations() {
   useEffect(() => { void refreshApis(); }, []);
   const testSupabase = async () => {
     const cfg = supabaseConfig(settings);
-    if (!cfg) { setSbResult("Supabase is not configured yet. Set the Project URL + anon key in Settings → Owner Authentication & Sync (guide: supabase/README.md)."); return; }
+    if (!cfg) {
+      setSbResult(supabaseConfigError(settings) || "Supabase configuration is invalid.");
+      return;
+    }
     setSbResult("Testing Supabase connection…");
     try {
       const ok = await testSupabaseConnection(cfg);
