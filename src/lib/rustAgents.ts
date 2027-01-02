@@ -29,11 +29,11 @@ export async function fetchAgentRegistry(backendUrl: string, token?: string, tim
   }
 }
 
-async function postControl(backendUrl: string, path: string, body?: unknown, token?: string): Promise<void> {
+async function postControl(backendUrl: string, path: string, body?: unknown, token?: string, supabaseAccessToken?: string): Promise<void> {
   try {
     await fetch(`${trimSlash(backendUrl)}${path}`, {
       method: "POST",
-      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...engineAuthHeaders(token) },
+      headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...engineAuthHeaders(token, supabaseAccessToken) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -41,15 +41,15 @@ async function postControl(backendUrl: string, path: string, body?: unknown, tok
   }
 }
 
-export const cancelRustAgents = (u: string, token?: string) => postControl(u, "/agents/cancel", undefined, token);
-export const pauseRustAgents = (u: string, token?: string) => postControl(u, "/agents/pause", undefined, token);
-export const resumeRustAgents = (u: string, token?: string) => postControl(u, "/agents/resume", undefined, token);
+export const cancelRustAgents = (u: string, token?: string, supabaseAccessToken?: string) => postControl(u, "/agents/cancel", undefined, token, supabaseAccessToken);
+export const pauseRustAgents = (u: string, token?: string, supabaseAccessToken?: string) => postControl(u, "/agents/pause", undefined, token, supabaseAccessToken);
+export const resumeRustAgents = (u: string, token?: string, supabaseAccessToken?: string) => postControl(u, "/agents/resume", undefined, token, supabaseAccessToken);
 
-export async function decideApprovalViaRust(backendUrl: string, id: string, decision: "approve" | "reject", token?: string): Promise<ApprovalItem | null> {
+export async function decideApprovalViaRust(backendUrl: string, id: string, decision: "approve" | "reject", token?: string, supabaseAccessToken?: string): Promise<ApprovalItem | null> {
   try {
     const res = await fetch(`${trimSlash(backendUrl)}/approvals/decide`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...engineAuthHeaders(token) },
+      headers: { "Content-Type": "application/json", ...engineAuthHeaders(token, supabaseAccessToken) },
       body: JSON.stringify({ id, decision }),
     });
     if (!res.ok) return null;
@@ -69,6 +69,7 @@ type AgentSseEvent =
 export async function runAgentsViaRust(args: {
   backendUrl: string;
   engineToken?: string;
+  supabaseAccessToken?: string;
   input: Record<string, unknown>;
   signal: AbortSignal;
   onStarted: (agent: AgentDef) => void;
@@ -76,7 +77,7 @@ export async function runAgentsViaRust(args: {
 }): Promise<AgentJobRecord> {
   const res = await fetch(`${trimSlash(args.backendUrl)}/agents/run`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...engineAuthHeaders(args.engineToken) },
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...engineAuthHeaders(args.engineToken, args.supabaseAccessToken) },
     body: JSON.stringify(args.input),
     signal: args.signal,
   });

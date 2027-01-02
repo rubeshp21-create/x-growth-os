@@ -7,7 +7,7 @@ import { DEMO_SERIES } from "../data/demo";
 import { downloadFile, draftsToCsv, scoreTrend } from "../lib/engine";
 import { approvalsToCsv, jobsToCsv, runReportMarkdown, runsToCsv, trendsToCsv } from "../lib/exports";
 import { buildBackup } from "../lib/backup";
-import { fetchSchemaVersion, supabaseConfig, supabaseConfigError, testSupabaseConnection } from "../lib/supabase";
+import { fetchSchemaVersion, listMfaFactors, supabaseConfig, supabaseConfigError, testSupabaseConnection, type MfaFactor } from "../lib/supabase";
 import { fetchIntegrations, fetchUsage, type IntegrationsStatus, type UsageSummary } from "../lib/rustAgents";
 import { engineAuthHeaders } from "../lib/engineAuth";
 import { runDiagnostics, type DiagRow, type DiagStatus } from "../lib/diagnostics";
@@ -307,11 +307,13 @@ export function Integrations() {
 
 /* ============================ SETTINGS ============================ */
 export function Settings() {
-  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs, session, syncStatus, syncNow, setLocalCredentials, clearLocalCredentials, approvals, agentJobs } = useStore();
+  const { settings, setSettings, restoreBackup, resetDemo, pushActivity, trends, competitors, drafts, runs, session, syncStatus, syncNow, setLocalCredentials, clearLocalCredentials, approvals, agentJobs, enrollMfa, unenrollMfa } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState("");
   const [sbMsg, setSbMsg] = useState("");
   const [dbSchema, setDbSchema] = useState<{ version: number; name: string } | null>(null);
+  const [mfaFactors, setMfaFactors] = useState<MfaFactor[]>([]);
+  const [mfaMsg, setMfaMsg] = useState("");
   const [diagRows, setDiagRows] = useState<DiagRow[] | null>(null);
   const [diagRunning, setDiagRunning] = useState(false);
   const runDiag = async () => {
@@ -343,8 +345,12 @@ export function Settings() {
     const cfg = supabaseConfig(settings);
     if (cfg && session?.mode === "supabase" && session.accessToken) {
       void fetchSchemaVersion(cfg, session.accessToken).then(setDbSchema);
+      if (session.assuranceLevel === "aal2" && session.mfaVerified === true) {
+        void listMfaFactors(cfg, session.accessToken).then(setMfaFactors).catch(() => setMfaFactors([]));
+      }
     } else {
       setDbSchema(null);
+      setMfaFactors([]);
     }
   }, [session, settings.supabaseUrl, settings.supabaseAnonKey]);
   const [localUser, setLocalUser] = useState("");
@@ -438,6 +444,38 @@ export function Settings() {
               <input type="checkbox" checked={settings.autoSync === true} onChange={(e) => setSettings({ ...settings, autoSync: e.target.checked })} className="accent-cyan-400 w-4 h-4" />
               Auto-sync drafts to Supabase after each completed intelligence cycle
             </label>
+            {session?.mode === "supabase" && (
+              <div className="mt-5 pt-4 border-t border-line/60">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white"><ShieldCheck size={12} /> TOTP MFA</div>
+                <p className="text-xs text-slate-500 mt-2">
+                  Status: <span className={session.assuranceLevel === "aal2" ? "text-emerald-300" : "text-amber-300"}>{session.assuranceLevel === "aal2" ? "AAL2 verified" : "AAL1 — verification required"}</span>
+                </p>
+                {mfaFactors.length > 0 ? (
+                  <div className="mt-3 space-y-2">
+                    {mfaFactors.map((factor) => (
+                      <div key={factor.id} className="flex items-center justify-between gap-3 rounded-lg border border-line/60 px-3 py-2">
+                        <span className="text-xs text-slate-300">{factor.friendly_name || "Authenticator app"} · {factor.status}</span>
+                        {factor.status === "verified" && (
+                          <button
+                            onClick={async () => {
+                              const result = await unenrollMfa(factor.id);
+                              setMfaMsg(result.ok ? "TOTP factor removed. Sign out and sign in again to enroll a replacement." : result.error || "Could not remove MFA factor.");
+                              if (result.ok) setMfaFactors((current) => current.filter((item) => item.id !== factor.id));
+                            }}
+                            className="btn-ghost px-3 py-1.5 text-[11px]"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-amber-200/80 mt-3">No verified TOTP factor exists. Sign out and sign in again; the login screen will start enrollment.</p>
+                )}
+                {mfaMsg && <p className="text-xs text-slate-300 mt-3">{mfaMsg}</p>}
+              </div>
+            )}
             <div className="mt-5 pt-4 border-t border-line/60">
               <div className="flex items-center gap-2 text-sm font-semibold text-white"><Lock size={12} /> Local device password</div>
               {settings.localPasswordHash ? (

@@ -22,6 +22,8 @@ to that user's email.
    records schema version 1. Safe to re-run.
    Then run `migrations/0002_settings_table.sql` the same way (Phase 5:
    settings sync; existing projects from Phase 1 only need this second file).
+   After TOTP is tested, run `migrations/0003_owner_mfa_aal2.sql`. This
+   migration requires AAL2 in the `auth.jwt()` claim on all owner RLS policies.
 4. Go to **Authentication → Users → Add user**:
    - Email: the owner's real email (this is what Supabase logs in with)
    - Password: a strong unique password; tick **Auto Confirm User**
@@ -36,7 +38,36 @@ to that user's email.
    - Owner email (the email from step 4)
    - Click **Save**, then **Test connection**, then **Sync now**
 7. Sign out and sign in on the login screen with your **username + password**.
+   If no verified TOTP factor exists, the login screen opens QR/manual-secret
+   enrollment and requires the 6-digit code before entering the app. If a
+   verified factor exists, the login screen requires that code every time.
    The same login then works in the installed PWA and the Android APK.
+
+## Mandatory MFA and AAL2 dashboard actions
+
+1. Confirm **Authentication → Providers → Email** is enabled for the owner
+   account and public sign-ups are disabled.
+2. Create exactly one owner user in **Authentication → Users**.
+3. Sign in once, scan the TOTP QR code, and verify the 6-digit code.
+4. Confirm a verified `totp` factor exists for the owner user.
+5. Export a backup, then run migration `0003_owner_mfa_aal2.sql`.
+6. For the legacy Rust/Python backends, set these private server variables:
+   - `SUPABASE_URL=https://<project>.supabase.co`
+   - `SUPABASE_OWNER_ID=<owner auth.users UUID>`
+   - Prefer the Supabase JWKS endpoint for current signing keys.
+   - Only for a legacy HS256 project: set `SUPABASE_JWT_SECRET` in the private
+     backend environment. Never put it in `VITE_*`, frontend settings, GitHub
+     source, or browser storage.
+7. Do not enable or expose public registration. The application never calls
+   the Supabase sign-up API.
+
+## Recovery and re-enrollment
+
+- In the app, open **Settings → TOTP MFA** to remove a verified factor.
+- Sign out, then sign in with the password. The login screen will detect no
+  remaining verified factor and show a new QR/manual secret for enrollment.
+- Supabase challenge sessions expire. If setup or verification reports an
+  expired challenge, restart sign-in and create a fresh challenge.
 
 ## How login works
 

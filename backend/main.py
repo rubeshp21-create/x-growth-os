@@ -30,6 +30,7 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+import jwt
 
 try:  # optional .env loading without requiring python-dotenv
     from dotenv import load_dotenv
@@ -48,7 +49,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type", "X-Growth-OS-Token"],
+    allow_headers=["Content-Type", "Authorization", "X-Growth-OS-Token"],
 )
 
 # ---------------- storage ----------------
@@ -102,6 +103,53 @@ def is_loopback_host(host: str) -> bool:
     )
 
 # ---------------- security: optional token + simple rate limit ----------------
+
+def verify_supabase_aal2(request: Request) -> None:
+    """Verify a Supabase access token and its signed AAL claim server-side."""
+    supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    if not supabase_url:
+        return
+    authorization = request.headers.get("authorization", "")
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Supabase bearer token required.")
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Supabase bearer token required.")
+    try:
+        jwt_secret = os.environ.get("SUPABASE_JWT_SECRET", "").strip()
+        if jwt_secret:
+            claims = jwt.decode(
+                token,
+                jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+                options={"verify_exp": True},
+            )
+        else:
+            jwks_client = jwt.PyJWKClient(f"{supabase_url}/auth/v1/.well-known/jwks.json")
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            claims = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["ES256", "RS256"],
+                audience="authenticated",
+                options={"verify_exp": True},
+            )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Session expired.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid Supabase session.")
+    except Exception:
+        raise HTTPException(status_code=401, detail="Could not verify Supabase session.")
+
+    if claims.get("aal") != "aal2":
+        raise HTTPException(status_code=403, detail="AAL2 MFA verification required.")
+    owner_id = os.environ.get("SUPABASE_OWNER_ID", "").strip()
+    subject = claims.get("sub")
+    if owner_id and subject != owner_id:
+        raise HTTPException(status_code=403, detail="Owner-only access denied.")
+    if not subject:
+        raise HTTPException(status_code=401, detail="Supabase session has no user identity.")
 
 _rate: dict[str, list[float]] = {}
 

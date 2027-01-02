@@ -29,6 +29,7 @@ serde_json = "1.0"
 minreq = { version = "3", default-features = false, features = ["https-rustls"] }
 rustls = "0.23"
 rustls-pki-types = { version = "1", features = ["std"] }
+jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 
 # Dev/test builds: no debuginfo keeps links fast and binaries small on
 # modest hardware (8 GB laptop) and in CI. Release already strips.

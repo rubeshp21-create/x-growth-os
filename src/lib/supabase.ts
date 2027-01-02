@@ -71,7 +71,9 @@ export function loadPersistedSupabaseSession(): AuthSession | null {
       || (session.refreshToken !== undefined && typeof session.refreshToken !== "string")
       || (session.userId !== undefined && typeof session.userId !== "string")
     ) return null;
-    return session as AuthSession;
+    const validated = session as AuthSession;
+    if (validated.mode === "supabase" && (validated.assuranceLevel !== "aal2" || validated.mfaVerified !== true)) return null;
+    return validated;
   } catch {
     return null;
   }
@@ -94,8 +96,45 @@ interface TokenResponse {
   user?: { id: string; email?: string };
 }
 
+export interface MfaFactor {
+  id: string;
+  friendly_name?: string;
+  factor_type: "totp";
+  status: "verified" | "unverified";
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TotpEnrollment {
+  id: string;
+  totp: {
+    qr_code: string;
+    secret: string;
+  };
+}
+
+export interface MfaChallenge {
+  id: string;
+  expires_at: number;
+}
+
+export function decodeAal(accessToken?: string): "aal1" | "aal2" | undefined {
+  if (!accessToken) return undefined;
+  try {
+    const payload = accessToken.split(".")[1];
+    if (!payload) return undefined;
+    const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const json = atob(normalized + "=".repeat((4 - normalized.length % 4) % 4));
+    const claims = JSON.parse(json) as { aal?: unknown };
+    return claims.aal === "aal2" ? "aal2" : claims.aal === "aal1" ? "aal1" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toSession(cfg: SupabaseConfig, mode: AuthSession["mode"], username: string, t: TokenResponse): AuthSession {
   void cfg;
+  const assuranceLevel = decodeAal(t.access_token);
   return {
     mode,
     username,
@@ -103,6 +142,8 @@ function toSession(cfg: SupabaseConfig, mode: AuthSession["mode"], username: str
     userId: t.user?.id,
     accessToken: t.access_token,
     refreshToken: t.refresh_token,
+    assuranceLevel,
+    mfaVerified: assuranceLevel === "aal2",
     expiresAt: Date.now() + (t.expires_in ? t.expires_in * 1000 : 3600_000) - 30_000,
   };
 }
@@ -151,6 +192,69 @@ export async function refreshSession(cfg: SupabaseConfig, session: AuthSession):
   if (!session.refreshToken) throw new Error("No refresh token available — please sign in again.");
   const t = await authRequest(cfg, "token?grant_type=refresh_token", { refresh_token: session.refreshToken });
   return toSession(cfg, "supabase", session.username, t);
+}
+
+async function mfaRequest<T>(
+  cfg: SupabaseConfig,
+  accessToken: string,
+  path: string,
+  method: "GET" | "POST" | "DELETE",
+  body?: unknown
+): Promise<T> {
+  const res = await fetch(`${cfg.url}/auth/v1/${path}`, {
+    method,
+    headers: {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const msg = typeof data.msg === "string" ? data.msg : typeof data.message === "string" ? data.message : typeof data.error_description === "string" ? data.error_description : `MFA HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export async function listMfaFactors(cfg: SupabaseConfig, accessToken: string): Promise<MfaFactor[]> {
+  const data = await mfaRequest<{ all: MfaFactor[] }>(cfg, accessToken, "factors", "GET");
+  return (data.all || []).filter((factor) => factor.factor_type === "totp");
+}
+
+export async function enrollTotp(cfg: SupabaseConfig, accessToken: string, friendlyName = "X Growth OS TOTP"): Promise<TotpEnrollment> {
+  return mfaRequest<TotpEnrollment>(cfg, accessToken, "factors", "POST", {
+    friendly_name: friendlyName,
+    factor_type: "totp",
+  });
+}
+
+export async function unenrollTotp(cfg: SupabaseConfig, accessToken: string, factorId: string): Promise<void> {
+  await mfaRequest<unknown>(cfg, accessToken, `factors/${encodeURIComponent(factorId)}`, "DELETE");
+}
+
+export async function challengeTotp(cfg: SupabaseConfig, accessToken: string, factorId: string): Promise<MfaChallenge> {
+  return mfaRequest<MfaChallenge>(cfg, accessToken, `factors/${encodeURIComponent(factorId)}/challenge`, "POST", {});
+}
+
+export async function verifyTotp(
+  cfg: SupabaseConfig,
+  accessToken: string,
+  factorId: string,
+  challengeId: string,
+  code: string
+): Promise<AuthSession> {
+  const data = await mfaRequest<TokenResponse>(
+    cfg,
+    accessToken,
+    `factors/${encodeURIComponent(factorId)}/verify`,
+    "POST",
+    { challenge_id: challengeId, code: code.trim() }
+  );
+  const result = toSession(cfg, "supabase", "", data);
+  if (result.assuranceLevel !== "aal2") throw new Error("MFA verification completed, but the returned session is not AAL2.");
+  return result;
 }
 
 export async function signOutRemote(
@@ -274,7 +378,11 @@ export function authConfigured(settings: AppSettings): boolean {
 }
 
 export function sessionValid(session: AuthSession | null, nowMs = Date.now()): boolean {
-  return !!session && session.expiresAt > nowMs;
+  if (!session || session.expiresAt <= nowMs) return false;
+  if (session.mode === "supabase") {
+    return session.assuranceLevel === "aal2" && session.mfaVerified === true;
+  }
+  return true;
 }
 
 /** Latest applied DB migration from public.schema_versions (Phase 6:

@@ -36,9 +36,9 @@ export async function checkRustEngine(backendUrl: string, token?: string, timeou
 }
 
 /** Best-effort cooperative cancellation on the server side. */
-export async function cancelRustRun(backendUrl: string, token?: string): Promise<void> {
+export async function cancelRustRun(backendUrl: string, token?: string, supabaseAccessToken?: string): Promise<void> {
   try {
-    await fetch(`${trimSlash(backendUrl)}/runs/cancel`, { method: "POST", headers: engineAuthHeaders(token) });
+    await fetch(`${trimSlash(backendUrl)}/runs/cancel`, { method: "POST", headers: engineAuthHeaders(token, supabaseAccessToken) });
   } catch {
     /* best effort — the AbortController also stops the stream */
   }
@@ -62,6 +62,7 @@ type RustEvent = StageEvent | DraftsEvent | CompleteEvent | { type: "error"; mes
 export async function runPipelineViaRust(args: {
   backendUrl: string;
   engineToken?: string;
+  supabaseAccessToken?: string;
   input: Record<string, unknown>;
   signal: AbortSignal;
   onStage: (stage: StageRecord, phase: "started" | "finished") => void;
@@ -69,7 +70,7 @@ export async function runPipelineViaRust(args: {
 }): Promise<RustPipelineOutput> {
   const res = await fetch(`${trimSlash(args.backendUrl)}/runs/initiate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...engineAuthHeaders(args.engineToken) },
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...engineAuthHeaders(args.engineToken, args.supabaseAccessToken) },
     body: JSON.stringify(args.input),
     signal: args.signal,
   });

@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { esbuildBin } from "./esbuild.mjs";
 
+const aal2Token = () => `header.${Buffer.from(JSON.stringify({ aal: "aal2" })).toString("base64url")}.signature`;
+
 class MemoryStorage {
   values = new Map();
   getItem(key) { return this.values.get(key) ?? null; }
@@ -110,19 +112,25 @@ test("logout wins over an in-flight sync token refresh and engine token survives
     const restoredSession = {
       mode: "supabase",
       username: "owner",
-      accessToken: "restored-access-token",
+      accessToken: aal2Token(),
       refreshToken: "restored-refresh-token",
+      assuranceLevel: "aal2",
+      mfaVerified: true,
+      userId: "user-id",
       expiresAt: Date.now() + 60_000,
     };
     session.setItem("x-growth-os-supabase-session-v1", JSON.stringify(restoredSession));
     assert.equal(await reloadedStore.getState().ensureSession(), true);
-    assert.equal(reloadedStore.getState().session.accessToken, "restored-access-token");
+    assert.equal(reloadedStore.getState().session.accessToken, aal2Token());
 
     const expiredSession = {
       mode: "supabase",
       username: "owner",
       accessToken: "expired-access-token",
       refreshToken: "rotating-refresh-token",
+      assuranceLevel: "aal2",
+      mfaVerified: true,
+      userId: "user-id",
       expiresAt: Date.now() - 1,
     };
     session.setItem("x-growth-os-supabase-session-v1", JSON.stringify(expiredSession));
@@ -137,7 +145,7 @@ test("logout wins over an in-flight sync token refresh and engine token survives
     assert.equal(session.getItem("x-growth-os-supabase-session-v1"), null);
 
     resolveRefresh(new Response(JSON.stringify({
-      access_token: "refreshed-access-token",
+      access_token: aal2Token(),
       refresh_token: "refreshed-refresh-token",
       expires_in: 3600,
       user: { id: "user-id" },
@@ -146,7 +154,7 @@ test("logout wins over an in-flight sync token refresh and engine token survives
     await sync;
     assert.equal(useStore.getState().session, null);
     assert.equal(session.getItem("x-growth-os-supabase-session-v1"), null);
-    assert.ok(logoutTokens.includes("Bearer refreshed-access-token"));
+    assert.ok(logoutTokens.includes(`Bearer ${aal2Token()}`));
     assert.ok(logoutUrls.some((url) => url.endsWith("/auth/v1/logout?scope=local")));
 
     const signIn = useStore.getState().signIn("owner", "test-password");
@@ -154,14 +162,14 @@ test("logout wins over an in-flight sync token refresh and engine token survives
     assert.equal(typeof resolveSignIn, "function");
     await useStore.getState().signOut();
     resolveSignIn(new Response(JSON.stringify({
-      access_token: "cancelled-signin-access-token",
+      access_token: aal2Token(),
       refresh_token: "cancelled-signin-refresh-token",
       expires_in: 3600,
       user: { id: "user-id" },
     }), { status: 200, headers: { "Content-Type": "application/json" } }));
     assert.equal((await signIn).ok, false);
     assert.equal(useStore.getState().session, null);
-    assert.ok(logoutTokens.includes("Bearer cancelled-signin-access-token"));
+    assert.ok(logoutTokens.includes(`Bearer ${aal2Token()}`));
     assert.ok(logoutUrls.some((url) => url.endsWith("/auth/v1/logout?scope=local")));
   } finally {
     rmSync(directory, { recursive: true, force: true });

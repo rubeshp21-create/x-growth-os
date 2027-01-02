@@ -193,6 +193,7 @@ export interface SyncSnapshot {
 function guard(settings: AppSettings, session: AuthSession): string | null {
   if (!supabaseConfig(settings)) return "Supabase is not configured (Settings → Supabase).";
   if (session.mode !== "supabase" || !session.accessToken) return "Sign in with Supabase to sync. Local sessions cannot sync.";
+  if (session.assuranceLevel !== "aal2" || session.mfaVerified !== true) return "AAL2 MFA verification is required for Supabase sync.";
   if (!session.userId) return "Session is missing the user id — please sign out and sign in again.";
   return null;
 }
