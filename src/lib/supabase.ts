@@ -153,10 +153,15 @@ export async function refreshSession(cfg: SupabaseConfig, session: AuthSession):
   return toSession(cfg, "supabase", session.username, t);
 }
 
-export async function signOutRemote(cfg: SupabaseConfig, accessToken?: string): Promise<boolean> {
+export async function signOutRemote(
+  cfg: SupabaseConfig,
+  accessToken?: string,
+  scope: "global" | "local" = "global"
+): Promise<boolean> {
   if (!accessToken) return false;
   try {
-    const res = await fetch(`${cfg.url}/auth/v1/logout`, {
+    const path = scope === "local" ? "logout?scope=local" : "logout";
+    const res = await fetch(`${cfg.url}/auth/v1/${path}`, {
       method: "POST",
       headers: { apikey: cfg.anonKey, Authorization: `Bearer ${accessToken}` },
     });

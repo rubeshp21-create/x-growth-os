@@ -90,6 +90,27 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let rustAbort: AbortController | null = null;
 let agentAbort: AbortController | null = null;
 let agentControl: AgentControl | null = null;
+let authEpoch = 0;
+const ENGINE_TOKEN_SESSION_STORAGE_KEY = "x-growth-os-engine-token-v1";
+
+function persistEngineTokenForTab(token?: string): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    if (token) sessionStorage.setItem(ENGINE_TOKEN_SESSION_STORAGE_KEY, token);
+    else sessionStorage.removeItem(ENGINE_TOKEN_SESSION_STORAGE_KEY);
+  } catch {
+    // Browser storage may be unavailable; the in-memory setting still works.
+  }
+}
+
+function loadEngineTokenForTab(): string {
+  if (typeof sessionStorage === "undefined") return "";
+  try {
+    return sessionStorage.getItem(ENGINE_TOKEN_SESSION_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 export function sanitizePersistedStoreState(state: Partial<State>): Partial<State> {
   const sanitized = { ...state };
@@ -142,7 +163,10 @@ export const useStore = create<State>()(
         set((s) => ({ drafts: s.drafts.some((x) => x.id === d.id) ? s.drafts.map((x) => (x.id === d.id ? nd : x)) : [nd, ...s.drafts] }));
       },
       removeDraft: (id) => set((s) => ({ drafts: s.drafts.filter((d) => d.id !== id) })),
-      setSettings: (settings) => set({ settings: { ...settings, updatedAt: now() } }),
+      setSettings: (settings) => {
+        persistEngineTokenForTab(settings.engineToken);
+        set({ settings: { ...settings, updatedAt: now() } });
+      },
       setTrends: (trends) => set({ trends: trends.map((t) => ({ ...t, updatedAt: now() })) }),
       cancelRun: () => {
         set({ cancelRequested: true });
@@ -156,6 +180,10 @@ export const useStore = create<State>()(
         const v = validateBackup(data);
         if (!v.ok || !v.payload) return false;
         const p = v.payload;
+        const settings = p.settings
+          ? { ...DEFAULT_SETTINGS, ...p.settings, engineToken: get().settings.engineToken, updatedAt: p.settings.updatedAt ?? now() }
+          : get().settings;
+        persistEngineTokenForTab(settings.engineToken);
         set({
           trends: p.trends && p.trends.length ? (p.trends as Trend[]) : get().trends,
           competitors: p.competitors !== null ? (p.competitors as Competitor[]) : get().competitors,
@@ -163,7 +191,7 @@ export const useStore = create<State>()(
           runs: p.runs !== null ? (p.runs as ResearchRun[]) : get().runs,
           approvals: p.approvals !== null ? (p.approvals as ApprovalItem[]) : get().approvals,
           agentJobs: p.agentJobs !== null ? (p.agentJobs as AgentJobRecord[]).slice(0, 20) : get().agentJobs,
-          settings: p.settings ? { ...DEFAULT_SETTINGS, ...p.settings, updatedAt: p.settings.updatedAt ?? now() } : get().settings,
+          settings,
         });
         if (v.warnings.length) get().pushActivity(`Backup restored with notes: ${v.warnings.join(" ")}`, "info");
         return true;
@@ -172,11 +200,17 @@ export const useStore = create<State>()(
 
       // ---- Single-owner auth (Supabase primary, local device gate fallback) ----
       signIn: async (username, password) => {
+        const epoch = authEpoch;
         const settings = get().settings;
         const cfg = supabaseConfig(settings);
         try {
           if (cfg) {
             const session = await signInWithPassword(cfg, settings, username, password);
+            if (epoch !== authEpoch) {
+              await signOutRemote(cfg, session.accessToken, "local");
+              return { ok: false, error: "Sign-in was cancelled. Please try again." };
+            }
+            authEpoch += 1;
             set({ session, entered: true, syncStatus: "idle" });
             persistSupabaseSession(session);
             get().pushActivity(`Signed in as ${session.username} (Supabase Auth).`, "success");
@@ -189,6 +223,8 @@ export const useStore = create<State>()(
             }
             const hash = await hashLocalPassword(password, settings.localPasswordSalt);
             if (hash !== settings.localPasswordHash) return { ok: false, error: "Incorrect password." };
+            if (epoch !== authEpoch) return { ok: false, error: "Sign-in was cancelled. Please try again." };
+            authEpoch += 1;
             const session: AuthSession = { mode: "local", username: settings.localUsername, expiresAt: Date.now() + 7 * 24 * 3600 * 1000 };
             set({ session, entered: true });
             get().pushActivity(`Signed in locally as ${session.username} (device gate — configure Supabase for sync + real account security).`, "success");
@@ -200,18 +236,26 @@ export const useStore = create<State>()(
         }
       },
       signOut: async () => {
+        authEpoch += 1;
+        const logoutEpoch = authEpoch;
         const s = get();
         const cfg = supabaseConfig(s.settings);
         const remoteToken = s.session?.mode === "supabase" ? s.session.accessToken : undefined;
         clearPersistedSupabaseSession();
         set({ session: null, entered: false, syncStatus: "idle" });
         const revoked = cfg && remoteToken ? await signOutRemote(cfg, remoteToken) : true;
+        if (authEpoch === logoutEpoch) {
+          clearPersistedSupabaseSession();
+          set({ session: null, entered: false, syncStatus: "idle" });
+        }
         s.pushActivity(revoked ? "Signed out. Local and remote sessions cleared." : "Signed out locally. Remote session revocation could not be confirmed; sign in again and retry logout when connected.", revoked ? "info" : "alert");
       },
       ensureSession: async () => {
+        const epoch = authEpoch;
         const s = get().session || loadPersistedSupabaseSession();
         if (!s) return false;
         if (sessionValid(s)) {
+          if (epoch !== authEpoch) return false;
           set({ session: s });
           persistSupabaseSession(s);
           return true;
@@ -221,12 +265,17 @@ export const useStore = create<State>()(
           if (cfg && s.refreshToken) {
             try {
               const ns = await refreshSession(cfg, s);
+              if (epoch !== authEpoch || (get().session && get().session !== s)) {
+                if (!get().session) await signOutRemote(cfg, ns.accessToken, "local");
+                return false;
+              }
               set({ session: ns });
               persistSupabaseSession(ns);
               return true;
             } catch { /* fall through: return to lock screen */ }
           }
         }
+        if (epoch !== authEpoch) return false;
         set({ session: null });
         clearPersistedSupabaseSession();
         return false;
@@ -252,6 +301,7 @@ export const useStore = create<State>()(
       // ---- PC/Android sync via Supabase (drafts foundation) ----
       syncNow: async () => {
         const s = get();
+        const epoch = authEpoch;
         const cfg = supabaseConfig(s.settings);
         if (!cfg || !s.session || s.session.mode !== "supabase") {
           set({ syncStatus: "local-only" });
@@ -262,11 +312,18 @@ export const useStore = create<State>()(
           let session = s.session;
           if (!sessionValid(session)) {
             session = await refreshSession(cfg, session);
+            if (epoch !== authEpoch || get().session !== s.session) {
+              if (!get().session) await signOutRemote(cfg, session.accessToken, "local");
+              return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Session changed during refresh; sync was stopped.", errors: ["Session changed during refresh; sync was stopped."], collections: [] } as SyncResult;
+            }
             set({ session });
             persistSupabaseSession(session);
           }
           const snapshot = { trends: get().trends, competitors: get().competitors, drafts: get().drafts, runs: get().runs, approvals: get().approvals, agentJobs: get().agentJobs, settings: get().settings };
           const { result, snapshot: merged } = await syncAll(s.settings, session, snapshot);
+          if (epoch !== authEpoch || get().session !== session) {
+            return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Session changed during sync; results were discarded.", errors: ["Session changed during sync; results were discarded."], collections: [] } as SyncResult;
+          }
           set({
             trends: merged.trends, competitors: merged.competitors, drafts: merged.drafts,
             runs: merged.runs, approvals: merged.approvals, agentJobs: merged.agentJobs,
@@ -282,6 +339,9 @@ export const useStore = create<State>()(
           }
           return result;
         } catch (e) {
+          if (epoch !== authEpoch) {
+            return { ok: false, pushed: 0, pulled: 0, merged: 0, error: "Session changed during sync; sync was stopped.", errors: ["Session changed during sync; sync was stopped."], collections: [] } as SyncResult;
+          }
           const error = e instanceof Error ? e.message : String(e);
           set({ syncStatus: "error" });
           s.pushActivity(`Supabase sync failed: ${error}`, "alert");
@@ -567,11 +627,15 @@ export const useStore = create<State>()(
         };
       },
       merge: (persisted, current) => {
-        const persistedState = sanitizePersistedStoreState((persisted || {}) as Partial<State>);
+        const storedState = (persisted || {}) as Partial<State>;
+        if (!loadEngineTokenForTab() && storedState.settings?.engineToken) {
+          persistEngineTokenForTab(storedState.settings.engineToken);
+        }
+        const persistedState = sanitizePersistedStoreState(storedState);
         const settings = persistedState.settings
           ? { ...current.settings, ...persistedState.settings }
           : current.settings;
-        delete settings.engineToken;
+        settings.engineToken = loadEngineTokenForTab();
         return {
           ...current,
           ...(persistedState as Partial<State>),
